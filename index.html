@@ -1548,7 +1548,7 @@ function pageHead(title, sub, actionsHtml){
    après un déploiement, c'est que l'ancienne version est encore en
    cache sur l'appareil.
    ===================================================================== */
-const AGM_VERSION = '2026.11.28-2';
+const AGM_VERSION = '2026.11.28-3';
 
 /** Supprime tout le cache local de l'appli et recharge la dernière version. */
 async function forcerMiseAJour(){
@@ -15583,6 +15583,9 @@ function agxSheetUnlock(){
           markaz est retenu (clé ajoutée matriculeFormat) et revient
           automatiquement, dans l'ordre, aux inscriptions suivantes.
           Sans format choisi, l'application garde son matricule d'origine.
+        - Internat seulement : trousseau à acheter (liste de la fiche de
+          renseignement : complets, matelas, couvertures…) et visite
+          médicale. En externat, ces encadrés ne s'affichent pas.
         - Visite médicale : liste de maladies à cocher (ou « aucune
           maladie constatée »), autre maladie, centre/médecin,
           observations. Rangée dans le champ ajouté medical_visits de
@@ -15965,6 +15968,8 @@ function agyMedOuvrir(id, mode){
   const v = agyVisites(s), canEdit = stCanStatus();
   const ed = (mode && mode !== 'new') ? v.find(x=>x.id===mode) : null;
   if (ed && !canEdit){ toast('⛔ Modification réservée au fondateur / administrateur.'); return; }
+  const interne = s.category === 'internat';
+  if (mode === 'new' && !interne){ toast("🩺 La visite médicale concerne uniquement les élèves de l'internat."); return; }
   const form = mode === 'new' || !!ed;
   const known = agyMaladiesConnues(s);
   openModal(`
@@ -15979,7 +15984,8 @@ function agyMedOuvrir(id, mode){
         <div style="display:flex;gap:8px">
           <button class="fb fb-gold" style="flex:1" onclick="agyMedEnregistrer('${s.id}','${ed?ed.id:''}')">💾 Enregistrer la visite</button>
           <button class="fb fb-ghost" onclick="agyMedOuvrir('${s.id}')">Annuler</button></div></div>`
-      : `<button class="fb fb-gold" style="width:100%;margin-bottom:12px" onclick="agyMedOuvrir('${s.id}','new')">➕ Nouvelle visite médicale</button>`}
+      : (interne ? `<button class="fb fb-gold" style="width:100%;margin-bottom:12px" onclick="agyMedOuvrir('${s.id}','new')">➕ Nouvelle visite médicale</button>`
+                 : `<p style="color:var(--muted);font-size:12.5px;margin:0 0 12px">La visite médicale concerne uniquement les élèves de l'internat. Les visites déjà enregistrées restent consultables.</p>`)}
     ${v.length ? `<div class="fl" style="margin:4px 0 8px">Visites (${v.length})</div>` + v.map(x=>agyMedCarte(s, x, canEdit)).join('')
       : `<p style="color:var(--muted);font-size:13px">Aucune visite enregistrée pour l'instant.</p>`}
     <div style="display:flex;gap:8px;margin-top:12px">
@@ -16151,6 +16157,90 @@ function agyMatAide(){
   };
 })();
 
+/* ---------------------------------------------------------------------
+   2 ter) INTERNAT — TROUSSEAU À ACHETER ET VISITE MÉDICALE
+   À l'inscription, quand « Internat » est choisi : la liste des objets
+   exigés pour l'internat (celle de la fiche de renseignement : complets,
+   maillots, chaussures, matelas, couvertures, autres articles) et la
+   visite médicale. En externat, ces deux encadrés ne s'affichent pas
+   et rien n'est enregistré. Ce que l'élève a déjà apporté se coche ;
+   l'état est rangé dans le champ ajouté internat_trousseau de l'élève.
+   ------------------------------------------------------------------- */
+function agyMedConcerne(s){ return !!s && (s.category === 'internat' || agyVisitesBrutes(s).length > 0); }
+/** Objets exigés pour l'internat, lus dans la fiche de renseignement (réglée par le markaz). */
+function agyTrsListe(){
+  let x = null; try { x = ficheCfg().exigences; } catch(e){ x = null; }
+  const l = []; if (!x) return l;
+  if (x.nbTenues) l.push({ k:'tenues', label:'Complet' + (x.nbTenues > 1 ? 's' : ''), detail: [x.tenue, x.couleur].filter(Boolean).join(' — '), qte:x.nbTenues });
+  if (x.nbMaillots) l.push({ k:'maillots', label:'Maillots', detail:'', qte:x.nbMaillots });
+  if (x.nbChaussures) l.push({ k:'chaussures', label:'Paires de chaussures', detail:'', qte:x.nbChaussures });
+  if (x.nbMatelas) l.push({ k:'matelas', label:'Matelas', detail: x.matelas === 'deux' ? 'deux places' : 'une place', qte:x.nbMatelas });
+  if (x.nbCouvertures) l.push({ k:'couvertures', label:'Couvertures', detail:'', qte:x.nbCouvertures });
+  (x.autres||[]).forEach(a=>{ if (a && a.label) l.push({ k:'autre:' + String(a.label).toLowerCase().trim(), label:String(a.label), detail:'', qte:a.qte }); });
+  return l;
+}
+/** Trousseau d'un élève : la liste actuelle, avec ce qui a été coché pour lui (articles retirés de la liste conservés). */
+function agyTrsDe(s){
+  const deja = agyArr(s && s.internat_trousseau), liste = agyTrsListe();
+  const out = liste.map(o=>{ const d = deja.find(x=>x && x.k === o.k); return Object.assign({}, o, { fourni: !!(d && d.fourni) }); });
+  deja.forEach(d=>{ if (d && d.k && !out.some(o=>o.k === d.k)) out.push(Object.assign({}, d)); });
+  return out;
+}
+function agyTrsLignes(prefix, items){
+  if (!items.length) return `<div style="font-size:12px;color:var(--muted)">Aucun objet défini : renseignez le trousseau (complets, matelas, couvertures…) dans la <b>Fiche de renseignement</b>.</div>`;
+  return `<div id="${prefix}TrsList">${items.map(o=>`<label style="display:flex;align-items:center;gap:9px;font-size:13px;padding:6px 0;border-bottom:1px dashed var(--line);cursor:pointer">
+      <input type="checkbox" data-agy-trs="${esc(o.k)}" data-l="${esc(o.label)}" data-d="${esc(o.detail||'')}" data-q="${Number(o.qte)||1}" ${o.fourni?'checked':''} style="width:17px;height:17px;flex:0 0 auto">
+      <span style="flex:1"><b>${esc(o.label)}</b>${o.detail?` <span style="color:var(--muted);font-size:12px">— ${esc(o.detail)}</span>`:''}</span>
+      <span class="badge badge-gold">× ${Number(o.qte)||1}</span></label>`).join('')}</div>`;
+}
+function agyTrsFormBloc(){
+  return `<div id="stTrsBox" style="background:rgba(212,160,60,.06);border:1px solid rgba(212,160,60,.3);border-radius:11px;padding:12px 13px;margin-bottom:12px">
+    <div class="fl" style="font-weight:700;margin-bottom:4px">🛏️ Internat — objets à acheter</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">Trousseau exigé pour les élèves de l'internat (fiche de renseignement). Cochez ce que l'élève a déjà apporté : le reste figure « à acheter » sur sa fiche.</div>
+    ${agyTrsLignes('st', agyTrsListe().map(o=>Object.assign({}, o, { fourni:false })))}</div>`;
+}
+function agyTrsLire(prefix){
+  const l = document.getElementById(prefix + 'TrsList'); if (!l) return null;
+  return Array.from(l.querySelectorAll('input[data-agy-trs]')).map(i=>({ k: i.getAttribute('data-agy-trs'), label: i.getAttribute('data-l'),
+    detail: i.getAttribute('data-d') || '', qte: Number(i.getAttribute('data-q')) || 1, fourni: !!i.checked }));
+}
+/** Affiche ou masque trousseau et visite médicale selon la catégorie choisie. */
+function agyInternatToggle(){
+  const interne = ((document.getElementById('stCategory')||{}).value) === 'internat';
+  ['stTrsBox','stMedBox'].forEach(id=>{ const el = document.getElementById(id); if (el) el.style.display = interne ? '' : 'none'; });
+}
+function agyTrsResumeHtml(s){
+  const t = agyTrsDe(s); if (!t.length) return '';
+  const manque = t.filter(o=>!o.fourni);
+  return `<div style="border:1px solid var(--line);border-left:4px solid ${manque.length?'#d4a03c':'#16a34a'};border-radius:12px;padding:11px 13px;margin-bottom:12px;background:var(--panel)">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+      <b>🛏️ Trousseau de l'internat</b>
+      <button class="fb fb-ghost fb-sm" onclick="agyTrsOuvrir('${s.id}')">Mettre à jour</button></div>
+    <div style="font-size:12.5px;margin-top:6px">${t.length - manque.length} / ${t.length} objet(s) apporté(s)</div>
+    ${manque.length?`<div style="margin-top:6px;font-size:12px">À acheter : ${manque.map(o=>`<span class="badge badge-amber" style="margin:2px 3px 0 0">${esc(o.label)} × ${Number(o.qte)||1}</span>`).join('')}</div>`
+      : '<div style="margin-top:6px"><span class="badge badge-green">✅ Trousseau complet</span></div>'}
+  </div>`;
+}
+function agyTrsOuvrir(id){
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  if (s.category !== 'internat'){ toast("Le trousseau concerne uniquement les élèves de l'internat."); return; }
+  openModal(`<h3 style="margin:0 0 4px">🛏️ Trousseau — ${esc(agySNom(s))}</h3>
+    <p style="color:var(--muted);font-size:12.5px;margin:0 0 12px">Cochez les objets que l'élève a apportés. Les objets non cochés restent « à acheter ».</p>
+    ${agyTrsLignes('tr', agyTrsDe(s))}
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button class="fb fb-gold" style="flex:1" onclick="agyTrsEnregistrer('${s.id}')">💾 Enregistrer</button>
+      <button class="fb fb-ghost" onclick="viewStudent('${s.id}')">Retour</button></div>`);
+}
+function agyTrsEnregistrer(id){
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  const t = agyTrsLire('tr'); if (!t) return;
+  s.internat_trousseau = t; s.internat_trousseau_maj = Date.now();
+  saveDB();
+  try { logAction('Trousseau internat', agySNom(s) + ' (' + (s.matricule||'') + ') — ' + t.filter(o=>o.fourni).length + '/' + t.length + ' apporté(s)'); } catch(e){}
+  toast('🛏️ Trousseau mis à jour.');
+  viewStudent(id);
+}
+
 /* Branchements sur les formulaires et la fiche de l'élève. */
 (function(){
   if (window._agyStudentHooked) return; window._agyStudentHooked = true;
@@ -16167,17 +16257,21 @@ function agyMatAide(){
       // « Versets par jour » retiré de l'inscription (le rythme se règle dans Planning).
       const vpd = document.getElementById('stVpd');
       if (vpd){ const fg = vpd.closest('.fg'), row = fg && fg.parentNode; if (fg) fg.remove(); if (row && row.classList && row.classList.contains('fg2')) row.style.gridTemplateColumns = '1fr'; }
-      // Visite médicale : avant la photo de l'élève.
+      // Internat : trousseau à acheter puis visite médicale, avant la photo de l'élève.
       if (!document.getElementById('stMedBox')){
         const ph = document.getElementById('stPhotoFile'), fg = ph && ph.closest('.fg');
-        if (fg) fg.insertAdjacentHTML('beforebegin', agyMedFormBloc('st'));
+        if (fg) fg.insertAdjacentHTML('beforebegin', agyTrsFormBloc() + agyMedFormBloc('st'));
       }
+      const cat = document.getElementById('stCategory');
+      if (cat && !cat._agyInt){ cat._agyInt = true; cat.addEventListener('change', agyInternatToggle); }
+      agyInternatToggle();
     } catch(e){ console.warn('AGM-Y formulaire élève', e); }
     return r;
   };
   const _ss = saveStudent;
   saveStudent = function(){
-    const fil = agyFilLire('st'), med = agyMedLire('st');
+    const interne = ((document.getElementById('stCategory')||{}).value) === 'internat';
+    const fil = agyFilLire('st'), med = interne ? agyMedLire('st') : null, trs = interne ? agyTrsLire('st') : null;
     if (med && !med.vide && med.date > todayStr()){ toast('La date de la visite médicale ne peut pas être dans le futur.'); return; }
     // Matricule : saisi par le markaz s'il diffère de la proposition.
     const mEl = document.getElementById('stMatricule');
@@ -16200,7 +16294,10 @@ function agyMatAide(){
         const s = DB.students[DB.students.length-1];
         let ch = false;
         if (fil) AGY_FIL.forEach(k=>{ if (fil[k]){ s[k] = fil[k]; ch = true; } });
-        if (med && !med.vide){ s.medical_visits = [agyMedNouvelle(med)]; ch = true; }
+        if (s.category === 'internat'){
+          if (med && !med.vide){ s.medical_visits = [agyMedNouvelle(med)]; ch = true; }
+          if (trs && trs.length){ s.internat_trousseau = trs; s.internat_trousseau_maj = Date.now(); ch = true; }
+        }
         if (ch){ saveDB(); if (currentPage === 'students') renderStudentsTable(); }
       }
     } catch(e){ console.warn('AGM-Y inscription', e); }
@@ -16239,7 +16336,8 @@ function agyMatAide(){
           `<div><div class="fl">Père</div>${esc(s.father_name||'—')}${tel(s.father_phone)}</div>
            <div><div class="fl">Mère</div>${esc(s.mother_name||'—')}${tel(s.mother_phone)}</div>`);
         const jg = body.querySelector('.juz-grid'), lab = jg && jg.previousElementSibling;
-        if (lab) lab.insertAdjacentHTML('beforebegin', agyMedResumeHtml(s)); else body.insertAdjacentHTML('beforeend', agyMedResumeHtml(s));
+        const bloc = (s.category === 'internat' ? agyTrsResumeHtml(s) : '') + (agyMedConcerne(s) ? agyMedResumeHtml(s) : '');
+        if (bloc){ if (lab) lab.insertAdjacentHTML('beforebegin', bloc); else body.insertAdjacentHTML('beforeend', bloc); }
       }
     } catch(e){ console.warn('AGM-Y fiche élève', e); }
     return r;
@@ -16247,7 +16345,7 @@ function agyMatAide(){
   const _rsh = stRowStatusHtml;
   stRowStatusHtml = function(s){
     let h = ''; try { h = _rsh.apply(this, arguments) || ''; } catch(e){}
-    try { h += agyMedChip(s); } catch(e){}
+    try { if (agyMedConcerne(s)) h += agyMedChip(s); } catch(e){}
     return h;
   };
 })();
@@ -17003,6 +17101,527 @@ window.agmBlocs = function(){
   agyBlocsConnus().forEach(L=>console.log('   ' + L + ' — ' + agyNom(L) + (st.dirty && st.dirty[L] ? ' (modifications à envoyer)' : '') + ' · copie locale : ' + (agyRawGet(agyKey(L)) ? 'oui' : 'non') + ' · chemin ' + agyChemin(L)));
   return st;
 };
+</script>
+
+<!-- =====================================================================
+     ███  MODULE Z — PAIEMENTS : TRIMESTRE, MONTANT FIXE, RESTE EN ROUGE
+                                                            (28/11/2026)
+     ---------------------------------------------------------------------
+     Réglages du fondateur, rangés dans la clé AJOUTÉE DB.payRules :
+       { trimestre:bool, debut:1..12, montantFixe:bool }
+     Désactivés (par défaut), les paiements fonctionnent comme avant.
+
+     1. PAIEMENT PAR TRIMESTRE
+        Le formulaire « Nouveau paiement » propose « Par mois » ou
+        « Par trimestre ». Un trimestre = 3 mois consécutifs, découpés à
+        partir du premier mois de l'année du markaz (Janvier par défaut).
+        Le paiement garde ses mois (for_months) : dettes, cartes et
+        rappels restent calculés mois par mois. Champs ajoutés au
+        paiement : period:'trimestre', trimestres, trimestres_label.
+
+     2. MONTANT FIXE
+        Seul le montant enregistré à l'inscription de l'élève peut être
+        encaissé : mensualité × mois choisis (moins ce qui est déjà payé
+        sur ces mois) pour la scolarité et l'internat, frais
+        d'inscription restants pour l'inscription. Le champ montant est
+        verrouillé, y compris dans le paiement par tuteur. Les « Autres
+        paiements » restent libres.
+
+     3. RESTE EN ROUGE SUR LE REÇU
+        Quand le montant payé est inférieur au montant dû, le reçu
+        affiche en bas, en rouge, le reste du ou des mois concernés, en
+        chiffres et en lettres (reçu automatique, reçu A4, envoi
+        WhatsApp du reçu, reçu groupé du tuteur). Le reste est calculé
+        à la date du paiement : les versements postérieurs n'y entrent
+        pas. Rien n'est écrit dans la base pour cet affichage.
+     ===================================================================== -->
+<script>
+/* ---------------------------------------------------------------------
+   0) RÉGLAGES
+   ------------------------------------------------------------------- */
+function agzRegles(){
+  const r = (typeof DB !== 'undefined' && DB && DB.payRules && typeof DB.payRules === 'object') ? DB.payRules : {};
+  const d = Number(r.debut);
+  return { trimestre: r.trimestre === true, debut: (d >= 1 && d <= 12) ? d : 1, montantFixe: r.montantFixe === true };
+}
+const AGZ_MOIS = ['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
+function agzReglesCardHtml(){
+  const R = agzRegles(), can = isFondateur();
+  const dis = can ? '' : 'disabled';
+  const ligne = (id, on, ic, t, d, extra) => `<label style="display:flex;gap:10px;align-items:flex-start;border:2px solid ${on?'var(--brand)':'var(--line)'};border-radius:12px;padding:10px 12px;margin-bottom:10px;cursor:${can?'pointer':'default'}">
+      <input type="checkbox" id="${id}" ${on?'checked':''} ${dis} style="margin-top:3px;width:18px;height:18px;flex:0 0 auto" onchange="agzReglesApercu()">
+      <span style="flex:1"><b>${ic} ${t}</b><span style="display:block;font-size:11.5px;color:var(--muted);margin-top:2px">${d}</span>${extra||''}</span></label>`;
+  return `<div class="card" id="agzReglesCard" style="margin-bottom:16px;border-left:4px solid var(--gold)">
+    <b>💳 Règles des paiements</b>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0 12px">Réglages du fondateur. Désactivés, les paiements fonctionnent exactement comme avant.</div>
+    ${ligne('agzTrim', R.trimestre, '🗓️', 'Autoriser le paiement par trimestre',
+      'Le formulaire de paiement propose « Par mois » ou « Par trimestre » (3 mois réglés d’un coup). Les dettes et les cartes restent suivies mois par mois.',
+      `<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><span style="font-size:12px">Premier mois de l'année du markaz :</span>
+        <select class="fi" id="agzDebut" style="max-width:170px;padding:8px 10px;background-repeat:no-repeat;background-position:right 10px center" ${dis} onchange="agzReglesApercu()">${AGZ_MOIS.map((m,i)=>`<option value="${i+1}" ${R.debut===i+1?'selected':''}>${m}</option>`).join('')}</select></span>
+       <span id="agzTrimApercu" style="display:block;font-size:11.5px;margin-top:6px"></span>`)}
+    ${ligne('agzFixe', R.montantFixe, '🔒', 'Montant fixe : seul le montant enregistré à l’inscription peut être payé',
+      'Scolarité et internat : mensualité de l’élève × mois choisis (moins ce qui est déjà payé sur ces mois). Inscription : frais d’inscription restants. Le montant est calculé et verrouillé, aucun autre montant ne peut être saisi (paiement par tuteur compris). Les « Autres paiements » restent libres.')}
+    ${can ? `<button class="fb fb-gold fb-sm" onclick="agzReglesEnregistrer()">💾 Enregistrer les règles des paiements</button>` : '<div style="font-size:11.5px;color:var(--muted)">Seul le fondateur peut modifier ces règles.</div>'}
+  </div>`;
+}
+function agzTrimApercuTexte(debut){
+  const l = [];
+  for (let t = 1; t <= 4; t++){
+    const a = ((debut - 1) + (t - 1) * 3) % 12, b = (a + 2) % 12;
+    l.push(`<b>T${t}</b> : ${AGZ_MOIS[a]} – ${AGZ_MOIS[b]}`);
+  }
+  return l.join(' · ');
+}
+function agzReglesApercu(){
+  const el = document.getElementById('agzTrimApercu'), d = document.getElementById('agzDebut');
+  if (el && d) el.innerHTML = agzTrimApercuTexte(Number(d.value) || 1);
+}
+function agzReglesEnregistrer(){
+  if (!isFondateur()){ toast('⛔ Réservé au fondateur.'); return; }
+  const t = !!(document.getElementById('agzTrim')||{}).checked;
+  const f = !!(document.getElementById('agzFixe')||{}).checked;
+  const d = Number((document.getElementById('agzDebut')||{}).value) || 1;
+  const avant = agzRegles();
+  DB.payRules = { trimestre: t, debut: d, montantFixe: f, updated_at: Date.now(), updated_by: agyQui() };
+  saveDB();
+  try { logAction('Règles des paiements', 'Trimestre : ' + (t ? 'activé (début ' + AGZ_MOIS[d-1] + ')' : 'désactivé') + ' · Montant fixe : ' + (f ? 'activé' : 'désactivé')
+    + ' (avant : trimestre ' + (avant.trimestre ? 'oui' : 'non') + ', montant fixe ' + (avant.montantFixe ? 'oui' : 'non') + ')'); } catch(e){}
+  toast('💳 Règles des paiements enregistrées.');
+  renderSettings();
+}
+(function(){
+  if (window._agzSettingsHooked) return; window._agzSettingsHooked = true;
+  const _rs = renderSettings;
+  renderSettings = function(){
+    const r = _rs.apply(this, arguments);
+    try {
+      const pc = document.getElementById('pageContent');
+      if (pc && !document.getElementById('agzReglesCard')){
+        const ref = Array.from(pc.querySelectorAll('.card > b')).find(b=>String(b.textContent||'').indexOf('Mode de paiement des mensualités') >= 0);
+        const card = ref ? ref.parentNode : null;
+        if (card) card.insertAdjacentHTML('afterend', agzReglesCardHtml());
+        else { const h = pc.querySelector('.page-head'); if (h) h.insertAdjacentHTML('afterend', agzReglesCardHtml()); }
+        agzReglesApercu();
+      }
+    } catch(e){ console.warn('AGM-Z réglages', e); }
+    return r;
+  };
+})();
+
+/* ---------------------------------------------------------------------
+   1) TRIMESTRES
+   ------------------------------------------------------------------- */
+/** Les 3 mois (« AAAA-MM ») du trimestre t (1..4) de l'année du markaz qui commence en « annee ». */
+function agzTrimMois(annee, t){
+  const d = agzRegles().debut, out = [];
+  for (let i = 0; i < 3; i++){
+    let m = d + (t - 1) * 3 + i, y = annee;
+    while (m > 12){ m -= 12; y++; }
+    out.push(ymOf(y, m));
+  }
+  return out;
+}
+/** Trimestre auquel appartient un mois : { annee, t }. */
+function agzTrimDe(ym){
+  const d = agzRegles().debut, y = Number(String(ym).slice(0,4)), m = Number(String(ym).slice(5,7));
+  return { annee: m >= d ? y : y - 1, t: Math.floor(((m - d + 12) % 12) / 3) + 1 };
+}
+function agzTrimCle(annee, t){ return annee + '-T' + t; }
+function agzTrimNom(cle){
+  const mt = String(cle).match(/^(\d{4})-T([1-4])$/); if (!mt) return String(cle);
+  const annee = Number(mt[1]), t = Number(mt[2]), d = agzRegles().debut;
+  const ms = agzTrimMois(annee, t);
+  return ['1er','2e','3e','4e'][t-1] + ' trimestre ' + (d === 1 ? annee : annee + '-' + (annee + 1))
+    + ' (' + monthLabel(Number(ms[0].slice(5,7))) + ' – ' + monthYearLabel(ms[2]) + ')';
+}
+
+/* ---------------------------------------------------------------------
+   2) MONTANT ATTENDU (montant fixe)
+   ------------------------------------------------------------------- */
+function agzEstMensuel(label){ return label === 'Frais de scolarité' || label === 'Internat'; }
+/** Vrai si le mois n'est pas dû par l'élève (avant son inscription ou entièrement couvert par une inactivité). */
+function agzMoisNonDu(s, ym, pm){
+  try { const st = carteMonthState(s, ym, pm).st; return st === 'avant' || st === 'inactif'; } catch(e){ return false; }
+}
+/** { fixe, montant, detail } — fixe=false : motif libre (« Autre paiement »). */
+function agzAttendu(s, label, months){
+  if (!s) return { fixe:false };
+  const l = nNormLabel(label);
+  if (l.indexOf('inscription') >= 0){
+    const fee = Number(s.enrollment_fee) || 0;
+    const deja = (DB.payments||[]).filter(p=>p && p.student_id===s.id && p.status!=='rejected' && nNormLabel(p.label).indexOf('inscription') >= 0)
+      .reduce((a,p)=>a+(Number(p.amount)||0), 0);
+    const m = Math.max(0, fee - deja);
+    return { fixe:true, montant:m, detail: "Frais d'inscription enregistrés : " + fmtGNF(fee) + (deja > 0 ? ' — déjà payé : ' + fmtGNF(deja) : '') };
+  }
+  if (agzEstMensuel(label)){
+    const fee = Number(s.monthly_fee) || 0, pm = nPaidByMonth(s.id);
+    const ms = (months||[]).slice().sort().filter(ym=>!agzMoisNonDu(s, ym, pm));
+    let m = 0, part = 0;
+    ms.forEach(ym=>{ const r = Math.max(0, fee - (pm[ym]||0)); m += r; if (r < fee) part++; });
+    return { fixe:true, montant: Math.round(m),
+      detail: 'Mensualité enregistrée : ' + fmtGNF(fee) + ' × ' + ms.length + ' mois' + (part ? ' (moins ce qui est déjà payé sur ' + part + ' mois)' : '') };
+  }
+  return { fixe:false };
+}
+
+/* ---------------------------------------------------------------------
+   3) FORMULAIRE « NOUVEAU PAIEMENT »
+   ------------------------------------------------------------------- */
+let AGZ_PF = null;   // { mode:'mois'|'trim', annee, trims:[] }
+function agzPfEleve(){ const id = (document.getElementById('payStudentId')||{}).value; return id ? (DB.students||[]).find(x=>x.id===id) : null; }
+function agzPfLabel(){ return (document.getElementById('payLabel')||{}).value || ''; }
+function agzPfInjecter(){
+  const R = agzRegles();
+  const wrap = document.getElementById('payMonthWrap'), checks = document.getElementById('payMonthChecks');
+  if (R.trimestre && wrap && checks && !document.getElementById('agzPfMode')){
+    const lbl = document.getElementById('payMonthLbl');
+    const box = document.createElement('div');
+    box.innerHTML = `<div id="agzPfMode" style="display:flex;gap:6px;margin-bottom:8px">
+        <button type="button" class="fb fb-sm" id="agzPfM" style="flex:1" onclick="agzPfMode('mois')">📅 Par mois</button>
+        <button type="button" class="fb fb-sm" id="agzPfT" style="flex:1" onclick="agzPfMode('trim')">🗓️ Par trimestre</button></div>
+      <div id="agzPfTrims" style="display:none"></div>`;
+    wrap.insertBefore(box, lbl ? lbl.nextSibling : checks);
+  }
+  if (R.montantFixe){
+    const a = document.getElementById('payAmount');
+    if (a && !document.getElementById('agzPfFixe')){
+      a.insertAdjacentHTML('afterend', `<div id="agzPfFixe" style="font-size:11px;margin-top:4px;color:var(--gold-light)"></div>`);
+    }
+  }
+  agzPfMaj();
+}
+function agzPfMode(mode){
+  if (!AGZ_PF) return;
+  AGZ_PF.mode = mode === 'trim' ? 'trim' : 'mois';
+  if (AGZ_PF.mode === 'trim' && !AGZ_PF.trims.length){
+    const q = agzTrimDe(currentMonthYM());
+    AGZ_PF.annee = q.annee;
+    AGZ_PF.trims = [agzTrimCle(q.annee, q.t)];
+    agzPfAppliquerTrims();
+    return;
+  }
+  agzPfMaj();
+}
+function agzPfAnnee(d){ if (!AGZ_PF) return; AGZ_PF.annee += d; agzPfMaj(); }
+function agzPfTrim(annee, t){
+  if (!AGZ_PF) return;
+  const k = agzTrimCle(annee, t), i = AGZ_PF.trims.indexOf(k);
+  if (i >= 0) AGZ_PF.trims.splice(i, 1); else AGZ_PF.trims.push(k);
+  agzPfAppliquerTrims();
+}
+/** Mois réellement réglés par les trimestres choisis (sans ceux d'avant l'inscription ni ceux d'inactivité). */
+function agzPfMoisTrims(){
+  const s = agzPfEleve(), ms = [];
+  let pm = null; if (s){ try { pm = nPaidByMonth(s.id); } catch(e){} }
+  AGZ_PF.trims.slice().sort().forEach(k=>{ const mt = k.match(/^(\d{4})-T(\d)$/); if (mt) agzTrimMois(Number(mt[1]), Number(mt[2])).forEach(x=>{
+    if (ms.indexOf(x) < 0 && !(s && pm && agzMoisNonDu(s, x, pm))) ms.push(x); }); });
+  return ms.sort();
+}
+/** Les mois cochés deviennent exactement ceux des trimestres choisis. */
+function agzPfAppliquerTrims(){
+  if (!AGZ_PF || !PMS.pay) return;
+  const ms = agzPfMoisTrims();
+  PMS.pay.sel = ms;
+  if (ms.length) PMS.pay.year = Number(ms[0].slice(0,4));
+  pmsRefresh('pay');   // → agzPfMaj()
+}
+function agzPfTrimsHtml(){
+  const s = agzPfEleve(), an = AGZ_PF.annee, d = agzRegles().debut;
+  let pm = null; if (s){ try { pm = nPaidByMonth(s.id); } catch(e){} }
+  let h = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+      <button type="button" class="fb fb-ghost fb-sm" onclick="agzPfAnnee(-1)">◀</button>
+      <span style="font-size:12px">Année du markaz : <b style="color:var(--gold-light);font-size:15px">${d === 1 ? an : an + '-' + (an+1)}</b></span>
+      <button type="button" class="fb fb-ghost fb-sm" onclick="agzPfAnnee(1)">▶</button></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">`;
+  for (let t = 1; t <= 4; t++){
+    const ms = agzTrimMois(an, t), on = AGZ_PF.trims.indexOf(agzTrimCle(an, t)) >= 0;
+    let tag = '', col = 'var(--muted)', paye = false;
+    if (s && pm){
+      try {
+        const st = ms.map(ym=>carteMonthState(s, ym, pm).st);
+        const utiles = st.filter(x=>x !== 'avant' && x !== 'inactif');
+        if (utiles.length && utiles.every(x=>x === 'paye')){ tag = '✔ payé'; col = '#16a34a'; paye = true; }
+        else if (st.some(x=>x === 'paye' || x === 'partiel')){ tag = '◐ en partie payé'; col = '#d97706'; }
+        else if (st.some(x=>x === 'impaye')){ tag = '✖ impayé'; col = '#dc2626'; }
+        else if (!utiles.length){ tag = '—'; }
+      } catch(e){}
+    }
+    h += `<button type="button" ${paye && !on ? 'disabled' : ''} onclick="agzPfTrim(${an},${t})"
+      style="text-align:left;border:2px solid ${on?'var(--brand)':'var(--line)'};background:${on?'rgba(21,128,61,.12)':'transparent'};color:inherit;border-radius:9px;padding:8px 9px;font-family:inherit;cursor:pointer;${paye && !on?'opacity:.5;':''}">
+      <b style="font-size:12.5px">${on?'☑':'☐'} T${t}</b>
+      <span style="display:block;font-size:11px">${esc(monthLabel(Number(ms[0].slice(5,7))))} – ${esc(monthLabel(Number(ms[2].slice(5,7))))}</span>
+      ${tag?`<span style="display:block;font-size:10.5px;color:${col}">${tag}</span>`:''}</button>`;
+  }
+  let exclus = [];
+  if (AGZ_PF.trims.length){
+    const garde = agzPfMoisTrims();
+    AGZ_PF.trims.forEach(k=>{ const mt = k.match(/^(\d{4})-T(\d)$/); if (mt) agzTrimMois(Number(mt[1]), Number(mt[2])).forEach(x=>{ if (garde.indexOf(x) < 0 && exclus.indexOf(x) < 0) exclus.push(x); }); });
+  }
+  h += `</div><div style="font-size:11.5px;margin-top:6px">${AGZ_PF.trims.length ? '✅ <b>' + esc(AGZ_PF.trims.slice().sort().map(agzTrimNom).join(' + ')) + '</b>' : '<span style="color:var(--muted)">Aucun trimestre choisi.</span>'}</div>`
+    + (exclus.length ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">Non dû par l'élève (avant son inscription ou inactivité), donc non compté : ${esc(exclus.sort().map(monthYearLabel).join(', '))}</div>` : '');
+  return h;
+}
+/** Met à jour le choix mois/trimestre et, si le montant est fixe, le montant calculé. */
+function agzPfMaj(){
+  if (!AGZ_PF || !document.getElementById('payAmount')) return;
+  const R = agzRegles();
+  if (AGZ_PF.mode === 'trim' && PMS.pay){
+    const ms = agzPfMoisTrims();
+    if (ms.join(',') !== pmsSorted('pay').join(',')){ PMS.pay.sel = ms; if (ms.length) PMS.pay.year = Number(ms[0].slice(0,4)); pmsRefresh('pay'); return; }
+  }
+  const m = document.getElementById('agzPfM'), t = document.getElementById('agzPfT');
+  if (m && t){
+    const on = 'background:var(--brand);color:#fff;border:1px solid var(--brand)', off = 'background:transparent;color:inherit;border:1px solid var(--line)';
+    m.setAttribute('style', 'flex:1;' + (AGZ_PF.mode === 'mois' ? on : off));
+    t.setAttribute('style', 'flex:1;' + (AGZ_PF.mode === 'trim' ? on : off));
+    const checks = document.getElementById('payMonthChecks'), tr = document.getElementById('agzPfTrims');
+    if (checks) checks.style.display = AGZ_PF.mode === 'trim' ? 'none' : '';
+    if (tr){ tr.style.display = AGZ_PF.mode === 'trim' ? '' : 'none'; if (AGZ_PF.mode === 'trim') tr.innerHTML = agzPfTrimsHtml(); }
+    const lbl = document.getElementById('payMonthLbl');
+    if (lbl && AGZ_PF.mode === 'trim') lbl.textContent = 'Trimestre(s) concerné(s) — 3 mois réglés d’un coup (changez d’année avec ◀ ▶)';
+  }
+  const sug = Array.from(document.querySelectorAll('#modalBody button')).find(b=>String(b.getAttribute('onclick')||'').indexOf('applySuggestedAmount') >= 0);
+  const amt = document.getElementById('payAmount'), note = document.getElementById('agzPfFixe');
+  if (R.montantFixe){
+    const s = agzPfEleve(), label = agzPfLabel();
+    const a = agzAttendu(s, label, pmsSorted('pay'));
+    if (a.fixe){
+      amt.readOnly = true; amt.style.opacity = '.85'; amt.style.fontWeight = '800';
+      if (sug) sug.style.display = 'none';
+      if (!s){ amt.value = ''; if (note) note.innerHTML = '🔒 Montant fixe : choisissez l’élève, il sera calculé automatiquement.'; }
+      else if (a.montant > 0){ amt.value = a.montant; if (note) note.innerHTML = '🔒 Montant fixe — ' + esc(a.detail) + ' = <b>' + esc(fmtGNF(a.montant)) + '</b>'; }
+      else { amt.value = ''; if (note) note.innerHTML = '<span style="color:#f87171">🔒 ' + (nNormLabel(label).indexOf('inscription') >= 0 ? 'Frais d’inscription déjà entièrement payés.' : (pmsSorted('pay').length ? 'Les mois choisis sont déjà entièrement payés.' : 'Choisissez au moins un mois.')) + '</span>'; }
+    } else {
+      amt.readOnly = false; amt.style.opacity = ''; amt.style.fontWeight = '';
+      if (sug) sug.style.display = '';
+      if (note) note.innerHTML = 'Motif libre : montant à saisir.';
+    }
+  }
+}
+(function(){
+  if (window._agzPayFormHooked) return; window._agzPayFormHooked = true;
+  const _opf = openPaymentForm;
+  openPaymentForm = function(){
+    const r = _opf.apply(this, arguments);
+    try {
+      if (document.getElementById('payAmount')){
+        AGZ_PF = { mode:'mois', annee: agzTrimDe(currentMonthYM()).annee, trims:[] };
+        agzPfInjecter();
+      }
+    } catch(e){ console.warn('AGM-Z formulaire de paiement', e); }
+    return r;
+  };
+  const _pmr = pmsRefresh;
+  pmsRefresh = function(key){
+    const r = _pmr.apply(this, arguments);
+    if (key === 'pay'){ try { agzPfMaj(); } catch(e){} }
+    return r;
+  };
+  const _tmf = toggleMonthField;
+  toggleMonthField = function(){
+    const r = _tmf.apply(this, arguments);
+    try { agzPfMaj(); } catch(e){}
+    return r;
+  };
+  const _spf = savePaymentForm;
+  savePaymentForm = function(){
+    const R = agzRegles(), s = agzPfEleve(), label = agzPfLabel();
+    let extra = null;
+    if (R.trimestre && AGZ_PF && AGZ_PF.mode === 'trim' && agzEstMensuel(label)){
+      if (!AGZ_PF.trims.length){ toast('Choisissez au moins un trimestre.'); return; }
+      agzPfAppliquerTrims();
+      const tr = AGZ_PF.trims.slice().sort();
+      extra = { period:'trimestre', trimestres: tr, trimestres_label: tr.map(agzTrimNom).join(' + ') };
+    }
+    if (R.montantFixe && s){
+      const a = agzAttendu(s, label, pmsSorted('pay'));
+      if (a.fixe){
+        if (!(a.montant > 0)){
+          toast(nNormLabel(label).indexOf('inscription') >= 0 ? "🔒 Les frais d'inscription de cet élève sont déjà entièrement payés." : (pmsSorted('pay').length ? '🔒 Les mois choisis sont déjà entièrement payés.' : 'Cochez au moins un mois.'), 3500);
+          return;
+        }
+        const el = document.getElementById('payAmount'); if (el) el.value = a.montant;   // seul montant autorisé
+      }
+    }
+    window._agzPayExtra = extra;
+    try { return _spf.apply(this, arguments); } finally { window._agzPayExtra = null; }
+  };
+  const _rec = recordPayment;
+  recordPayment = function(){
+    const ex = window._agzPayExtra; window._agzPayExtra = null;
+    const p = _rec.apply(this, arguments);
+    try { if (ex && p){ Object.assign(p, ex); saveDB(); } } catch(e){}
+    return p;
+  };
+  /* Paiement par tuteur : avec le montant fixe, chaque enfant paie exactement ce qui est dû sur les mois cochés. */
+  if (typeof agxTpRender === 'function'){
+    const _tpr = agxTpRender;
+    agxTpRender = function(){
+      if (agzRegles().montantFixe && typeof AGX_TP === 'object' && AGX_TP) AGX_TP.amt = {};
+      const r = _tpr.apply(this, arguments);
+      try {
+        if (agzRegles().montantFixe){
+          const body = document.getElementById('modalBody');
+          if (body){
+            body.querySelectorAll('input[oninput*="AGX_TP.amt"]').forEach(i=>{ i.readOnly = true; i.style.fontWeight = '800'; i.style.opacity = '.85'; });
+            body.querySelectorAll('button[onclick*="delete AGX_TP.amt"]').forEach(b=>{ b.style.display = 'none'; });
+            const tot = document.getElementById('agxTpTot');
+            if (tot && !document.getElementById('agzTpFixe')) tot.insertAdjacentHTML('afterend', '<div id="agzTpFixe" style="font-size:11px;color:var(--muted);margin-top:4px">🔒 Montant fixe : mensualité de chaque enfant × mois cochés.</div>');
+          }
+        }
+      } catch(e){}
+      return r;
+    };
+  }
+  if (typeof agxTpSave === 'function'){
+    const _tps = agxTpSave;
+    agxTpSave = function(){
+      if (agzRegles().montantFixe && typeof AGX_TP === 'object' && AGX_TP) AGX_TP.amt = {};
+      return _tps.apply(this, arguments);
+    };
+  }
+})();
+
+/* ---------------------------------------------------------------------
+   4) RESTE À PAYER SUR LES REÇUS (rouge, en chiffres et en lettres)
+   ------------------------------------------------------------------- */
+function agzCmpPay(a, b){ return String(a.date||'').localeCompare(String(b.date||'')) || String(a.receipt_no||'').localeCompare(String(b.receipt_no||'')); }
+/** Reste dû sur ce que règle un paiement, à la date de ce paiement : { total, lignes:[{lib,du,paye,reste}] } ou null. */
+function agzResteDe(p){
+  try {
+    if (!p || p.status === 'rejected') return null;
+    const s = (DB.students||[]).find(x=>x.id===p.student_id); if (!s) return null;
+    if (nNormLabel(p.label).indexOf('inscription') >= 0){
+      const fee = Number(s.enrollment_fee) || 0; if (fee <= 0) return null;
+      const paye = (DB.payments||[]).filter(x=>x && x.student_id===s.id && x.status!=='rejected' && nNormLabel(x.label).indexOf('inscription') >= 0 && agzCmpPay(x, p) <= 0)
+        .reduce((a,x)=>a+(Number(x.amount)||0), 0);
+      const r = Math.round(Math.max(0, fee - paye));
+      return r > 0 ? { total:r, lignes:[{ lib:"Frais d'inscription", du:fee, paye, reste:r }] } : null;
+    }
+    if (!nIsTuitionPay(p, s)) return null;
+    const fee = Number(s.monthly_fee) || 0; if (fee <= 0) return null;
+    const tous = DB.payments, avant = (tous||[]).filter(x=>x && x.student_id===s.id && agzCmpPay(x, p) <= 0);
+    let alloc;
+    window._agySwap = true; DB.payments = avant;
+    try { alloc = nTuitionAlloc(s.id); } finally { DB.payments = tous; window._agySwap = false; }
+    let ms = paymentMonths(p).map(String);
+    if (!ms.length) ms = ((alloc.byPay || {})[p.id] || []).map(x=>x.ym);
+    ms = ms.filter((v,i,a)=>/^\d{4}-\d{2}$/.test(v) && a.indexOf(v) === i).sort();
+    const lignes = [];
+    ms.forEach(ym=>{
+      let st = ''; try { st = carteMonthState(s, ym, alloc.paid).st; } catch(e){}
+      if (st === 'inactif' || st === 'avant') return;
+      const paye = alloc.paid[ym] || 0, r = Math.round(Math.max(0, fee - paye));
+      if (r > 0) lignes.push({ lib: monthYearLabel(ym), du: fee, paye: Math.round(paye), reste: r });
+    });
+    const total = lignes.reduce((a,x)=>a+x.reste, 0);
+    return total > 0 ? { total, lignes } : null;
+  } catch(e){ console.warn('AGM-Z reste', e); return null; }
+}
+function agzLettres(n){ const t = nombreEnLettres(Math.round(n)); return t.charAt(0).toUpperCase() + t.slice(1) + ' francs guinéens'; }
+function agzResteHtml(R, titre){
+  return `<div style="margin:12px 0 6px;border:2px solid #dc2626;border-radius:8px;padding:9px 11px;color:#dc2626;background:#fef2f2;-webkit-print-color-adjust:exact;print-color-adjust:exact">
+    <div style="text-align:center;font-weight:800;font-size:12px;letter-spacing:.06em">⚠️ ${esc(titre || 'RESTE À PAYER')}</div>
+    ${R.lignes.map(x=>`<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:3px 0;border-bottom:1px dashed rgba(220,38,38,.35)">
+      <span>${esc(x.lib)} — dû ${esc(fmtGNF(x.du))}, payé ${esc(fmtGNF(x.paye))}</span><b style="white-space:nowrap">${esc(fmtGNF(x.reste))}</b></div>`).join('')}
+    <div style="text-align:center;font-size:19px;font-weight:800;margin-top:7px">${esc(fmtGNF(R.total))}</div>
+    <div style="text-align:center;font-size:11.5px;font-style:italic;font-weight:700">${esc(agzLettres(R.total))}</div></div>`;
+}
+function agzResteTexte(R, per){
+  let t = per ? `\nPériode : ${per}` : '';
+  if (R) t += `\n\n🔴 RESTE À PAYER : *${fmtGNF(R.total)}* (${agzLettres(R.total)})` + R.lignes.map(x=>`\n   • ${x.lib} : ${fmtGNF(x.reste)}`).join('');
+  return t;
+}
+function agzPeriode(p){ return (p && p.period === 'trimestre' && p.trimestres_label) ? String(p.trimestres_label) : ''; }
+
+/* Transformation ponctuelle du document écrit dans la prochaine fenêtre d'impression. */
+(function(){
+  if (window._agzOpenHooked) return; window._agzOpenHooked = true;
+  const _open = window.open;
+  window.open = function(url){
+    const w = _open.apply(window, arguments);
+    try {
+      const f = window._agzEcriture;
+      if (w && f && (!url || url === 'about:blank')){
+        window._agzEcriture = null;
+        const d = w.document, _wr = d.write;
+        d.write = function(){
+          const a = Array.prototype.slice.call(arguments);
+          try { if (a.length === 1 && typeof a[0] === 'string') a[0] = f(a[0]); } catch(e){}
+          return _wr.apply(d, a);
+        };
+      }
+    } catch(e){}
+    return w;
+  };
+})();
+(function(){
+  if (window._agzReceiptHooked) return; window._agzReceiptHooked = true;
+  /* Reçu automatique (petit format) */
+  const _pr = printReceipt;
+  printReceipt = function(id){
+    const p = (DB.payments||[]).find(x=>x.id===id);
+    const R = agzResteDe(p), per = agzPeriode(p);
+    if (R || per) window._agzEcriture = function(h){
+      if (per) h = h.replace('<div class="row"><span>Date de paiement</span>', `<div class="row"><span>Période</span><b>${esc(per)}</b></div><div class="row"><span>Date de paiement</span>`);
+      if (R) h = h.replace('<div class="sg">', agzResteHtml(R) + '<div class="sg">');
+      return h;
+    };
+    try { return _pr.apply(this, arguments); } finally { window._agzEcriture = null; }
+  };
+  /* Reçu A4 */
+  const _pa4 = printReceiptA4;
+  printReceiptA4 = function(id){
+    const p = (DB.payments||[]).find(x=>x.id===id);
+    const R = agzResteDe(p), per = agzPeriode(p);
+    if (!R && !per) return _pa4.apply(this, arguments);
+    const _p = printA4;
+    printA4 = function(t, body, o){
+      printA4 = _p;
+      body = String(body||'');
+      if (per) body = body.replace('<tr><td>Date du paiement</td>', `<tr><td>Période</td><td><b>${esc(per)}</b></td></tr><tr><td>Date du paiement</td>`);
+      if (R) body += agzResteHtml(R);
+      o = Object.assign({}, o || {});
+      if (o.shareText) o.shareText += agzResteTexte(R, per);
+      return _p.call(this, t, body, o);
+    };
+    try { return _pa4.apply(this, arguments); } finally { printA4 = _p; }
+  };
+  /* Envoi WhatsApp du reçu */
+  const _wr = whatsappReceipt;
+  whatsappReceipt = function(id){
+    const p = (DB.payments||[]).find(x=>x.id===id);
+    const R = agzResteDe(p), per = agzPeriode(p);
+    if (!R && !per) return _wr.apply(this, arguments);
+    const _sg = sendToGuardian;
+    sendToGuardian = function(phone, text){
+      sendToGuardian = _sg;
+      const t = String(text||''), i = t.lastIndexOf('\n\nMerci.');
+      const add = agzResteTexte(R, per);
+      return _sg.call(this, phone, i >= 0 ? t.slice(0, i) + add + t.slice(i) : t + add);
+    };
+    try { return _wr.apply(this, arguments); } finally { sendToGuardian = _sg; }
+  };
+  /* Reçu groupé du tuteur : un encadré rouge par enfant qui garde un reste */
+  if (typeof agxPrintTutorReceipt === 'function'){
+    const _ptr = agxPrintTutorReceipt;
+    agxPrintTutorReceipt = function(recId){
+      try {
+        const rec = agxGet('agxTutorReceipts').find(r=>r.id===recId);
+        if (rec){
+          const blocs = (rec.payment_ids||[]).map(id=>(DB.payments||[]).find(p=>p.id===id)).filter(Boolean).map(p=>{
+            const R = agzResteDe(p); if (!R) return '';
+            const s = (DB.students||[]).find(x=>x.id===p.student_id) || {};
+            return agzResteHtml(R, 'RESTE À PAYER — ' + agySNom(s).toUpperCase());
+          }).filter(Boolean);
+          if (blocs.length) window._agzEcriture = function(h){ return h.replace('<div class="sgs">', blocs.join('') + '<div class="sgs">'); };
+        }
+      } catch(e){}
+      try { return _ptr.apply(this, arguments); } finally { window._agzEcriture = null; }
+    };
+  }
+})();
 </script>
 </body>
 </html>
