@@ -1548,7 +1548,7 @@ function pageHead(title, sub, actionsHtml){
    après un déploiement, c'est que l'ancienne version est encore en
    cache sur l'appareil.
    ===================================================================== */
-const AGM_VERSION = '2026.11.14-1';
+const AGM_VERSION = '2026.11.28-1';
 
 /** Supprime tout le cache local de l'appli et recharge la dernière version. */
 async function forcerMiseAJour(){
@@ -13820,7 +13820,6 @@ function agxStampExisting(html){
         const d = w.document, _wr = d.write;
         d.write = function(){
           const a = Array.prototype.slice.call(arguments);
-          try { if (a.length === 1 && typeof a[0] === 'string' && AGX_CARTE_CTX && /<title>Cartes de paiement/.test(a[0])) a[0] = agxCartesTransform(a[0], AGX_CARTE_CTX); } catch(e){ console.warn('AGX cartes', e); }
           try { if (a.length === 1 && typeof a[0] === 'string') a[0] = agxStampExisting(a[0]); } catch(e){}
           return _wr.apply(d, a);
         };
@@ -13849,7 +13848,6 @@ function agxSettingsCardHtml(){
     ${chk('tutorCards', c.tutorCards, '👪 Cartes de paiement par tuteur', 'Recherche par tuteur, bouton « cocher selon le tuteur » et fiche groupée de tous les enfants d’un même tuteur avec leurs montants dus.')}
     ${chk('tutorPay', c.tutorPay, '💳 Paiement groupé par tuteur', 'Encaisser en une seule fois pour tous les enfants d’un tuteur (un reçu par enfant + un reçu récapitulatif). Le paiement élève par élève reste disponible.')}
     ${chk('transfer', c.transfer, '🔁 Transfert d’élèves vers un autre markaz', 'Affiche l’onglet « Transfert » : certificat de départ avec tuteur, dates d’admission et de départ, niveau, appréciations, signatures et cachet.')}
-    ${agxNewYearSettingsHtml()}
     <div style="${item}">
       <b>✍️ Signature et cachet du fondateur</b>
       <div style="${help}">Importez une photo : elle est transformée en signature / cachet thermique (fond transparent, trait net).</div>
@@ -13878,7 +13876,7 @@ function agxSettingsCardHtml(){
 function agxToggle(field, on){
   const p = {}; p[field] = !!on;
   if (!agxSaveCfg(p)) return;
-  const lbl = { tutorCards:'Cartes par tuteur', tutorPay:'Paiement groupé par tuteur', transfer:'Transfert d’élèves', yearReset:'Remise à zéro des dettes à la nouvelle année' }[field] || field;
+  const lbl = { tutorCards:'Cartes par tuteur', tutorPay:'Paiement groupé par tuteur', transfer:'Transfert d’élèves' }[field] || field;
   logAction('Réglage du fondateur', lbl + (on ? ' activé' : ' désactivé'));
   toast((on ? '✅ ' : '⏸️ ') + lbl + (on ? ' activé.' : ' désactivé — fonctionnement habituel.'));
   renderNav(); renderSettings();
@@ -13997,21 +13995,18 @@ function agxTutorGroups(){
 function agxTutorGroup(key){ return agxTutorGroups().find(g=>g.key===key) || null; }
 function agxTutorOfStudent(sid){ return agxTutorGroups().find(g=>g.kids.some(s=>s.id===sid)) || null; }
 /** Montants dus d'un enfant (scolarité + achats à crédit). */
-function agxKidDue(s, Y){
+function agxKidDue(s){
   let ledger = [], ach = { total:0, lines:[] };
   try { if (paymentStatusOf(s)==='payant') ledger = studentDebtLedger(s.id); } catch(e){}
   try { ach = achDebtInfo(s.id); } catch(e){}
-  const all = ledger.filter(m=>m.balance > 0), y0 = Y ? ymOf(Y, 1) : '';
-  const unpaid = y0 ? all.filter(m=>m.ym >= y0) : all;
-  const prior = y0 && !agxYearReset() ? all.filter(m=>m.ym < y0) : [];
-  const sco = unpaid.reduce((a,m)=>a+m.balance,0), rep = prior.reduce((a,m)=>a+m.balance,0);
-  return { ledger, unpaid, prior, rep, sco: sco + rep, scoY: sco, ach: ach.total, total: sco + rep + ach.total };
+  const unpaid = ledger.filter(m=>m.balance > 0);
+  const sco = unpaid.reduce((a,m)=>a+m.balance,0);
+  return { ledger, unpaid, sco, ach: ach.total, total: sco + ach.total };
 }
-function agxTutorTotals(g, Y){
-  const Yr = Y || (typeof CARTE === 'object' && CARTE.year) || new Date().getFullYear();
-  const rows = g.kids.map(s=>({ s, d: agxKidDue(s, Yr), fee: agxFeeAt(s, ymOf(Yr, 1)) }));
-  return { rows, Y: Yr, sco: rows.reduce((a,r)=>a+r.d.sco,0), rep: rows.reduce((a,r)=>a+r.d.rep,0), ach: rows.reduce((a,r)=>a+r.d.ach,0), total: rows.reduce((a,r)=>a+r.d.total,0),
-           fees: rows.filter(r=>paymentStatusOf(r.s)==='payant').reduce((a,r)=>a+r.fee,0) };
+function agxTutorTotals(g){
+  const rows = g.kids.map(s=>({ s, d: agxKidDue(s) }));
+  return { rows, sco: rows.reduce((a,r)=>a+r.d.sco,0), ach: rows.reduce((a,r)=>a+r.d.ach,0), total: rows.reduce((a,r)=>a+r.d.total,0),
+           fees: g.kids.filter(s=>paymentStatusOf(s)==='payant').reduce((a,s)=>a+(Number(s.monthly_fee)||0),0) };
 }
 
 /* ---- Onglet Cartes de paiement : outils par tuteur (si activé) ---- */
@@ -14112,11 +14107,10 @@ function agxPrintTutorFiche(keys){
   const Y = (typeof CARTE === 'object' && CARTE.year) || new Date().getFullYear();
   const P = nThemeColor(), A = nAccentColor();
   const page = g => {
-    const t = agxTutorTotals(g, Y), showRep = !agxYearReset() && t.rep > 0;
+    const t = agxTutorTotals(g);
     const head = `<div class="hd"><img src="${DB.centerLogo||AGM_LOGO}"><div><div class="nm">${esc(DB.centerName||'AGM')}</div><div class="ad">${esc(DB.centerAddress||'')}${DB.centerPhone?' · '+esc(DB.centerPhone):''}</div></div><div class="yr">${Y}</div></div>`;
     const kids = t.rows.map(r=>`<tr><td>${r.s.photo?`<img class="ph" src="${r.s.photo}">`:''}</td><td><b>${esc(agxSName(r.s))}</b><div class="mut">${esc(r.s.matricule||'')} · ${r.s.category==='internat'?'Internat':'Externat'}${paymentStatusOf(r.s)!=='payant'?' · Gracié':''}</div></td>
-      <td class="r">${paymentStatusOf(r.s)==='payant'?fmtGNF(r.fee):'—'}</td>
-      ${showRep?`<td style="font-size:8pt;text-align:right">${r.d.rep?`<b style="white-space:nowrap">${fmtGNF(r.d.rep)}</b><div class="mut">${r.d.prior.length} mois${r.d.prior.length>1?' : '+esc(r.d.prior[0].label)+' → '+esc(r.d.prior[r.d.prior.length-1].label):' : '+esc(r.d.prior[0].label)}</div>`:'—'}</td>`:''}
+      <td class="r">${paymentStatusOf(r.s)==='payant'?fmtGNF(r.s.monthly_fee):'—'}</td>
       <td style="font-size:8pt">${r.d.unpaid.length?esc(r.d.unpaid.map(m=>m.label).join(', ')):'<span style="color:#15803d">À jour</span>'}</td>
       <td class="r">${fmtGNF(r.d.sco)}</td><td class="r">${r.d.ach?fmtGNF(r.d.ach):'—'}</td><td class="r"><b>${fmtGNF(r.d.total)}</b></td></tr>`).join('');
     const grid = Array.from({length:12},(_,i)=>{
@@ -14134,9 +14128,9 @@ function agxPrintTutorFiche(keys){
       <div class="tt">FICHE DE PAIEMENT DU TUTEUR</div>
       <div class="box"><div><span>Tuteur</span><b>${esc(g.name||'—')}</b></div><div><span>Téléphone</span><b>${esc(g.phone||'—')}</b></div>
         <div><span>Enfants au markaz</span><b>${g.kids.length}</b></div><div><span>Mensualité totale du foyer</span><b>${fmtGNF(t.fees)}</b></div></div>
-      <div class="sec">Enfants sous sa tutelle et montants dus (arrêtés au ${nDateFr(new Date())})${agxYearReset()?` — dettes antérieures à ${Y} arrêtées (remise à zéro)`:''}</div>
-      <table><thead><tr><th style="width:12mm"></th><th>Élève</th><th>Mensualité ${Y}</th>${showRep?`<th>Report avant ${Y}</th>`:''}<th>Mois impayés ${Y}</th><th>Scolarité due</th><th>Achats</th><th>Total dû</th></tr></thead>
-      <tbody>${kids}</tbody><tfoot><tr><td></td><td colspan="${showRep?4:3}"><b>TOTAL DU FOYER</b></td><td class="r"><b>${fmtGNF(t.sco)}</b></td><td class="r"><b>${t.ach?fmtGNF(t.ach):'—'}</b></td><td class="r"><b style="color:#b91c1c">${fmtGNF(t.total)}</b></td></tr></tfoot></table>
+      <div class="sec">Enfants sous sa tutelle et montants dus (arrêtés au ${nDateFr(new Date())})</div>
+      <table><thead><tr><th style="width:12mm"></th><th>Élève</th><th>Mensualité</th><th>Mois impayés</th><th>Scolarité due</th><th>Achats</th><th>Total dû</th></tr></thead>
+      <tbody>${kids}</tbody><tfoot><tr><td></td><td colspan="3"><b>TOTAL DU FOYER</b></td><td class="r"><b>${fmtGNF(t.sco)}</b></td><td class="r"><b>${t.ach?fmtGNF(t.ach):'—'}</b></td><td class="r"><b style="color:#b91c1c">${fmtGNF(t.total)}</b></td></tr></tfoot></table>
       <div class="amt">${t.total>0?`Montant total dû par le tuteur : <b>${fmtGNF(t.total)}</b> <i>(${esc(nombreEnLettres(Math.round(t.total)))} francs guinéens)</i>`:`<b style="color:#15803d">Tous les enfants de ce tuteur sont à jour.</b>`}</div>
       <div class="sec">Suivi mensuel ${Y} — tous les enfants</div>
       <table class="gr"><thead><tr><th>Mois</th>${g.kids.map(s=>`<th>${esc(s.first_name)}</th>`).join('')}<th>Attendu</th><th>Visa</th></tr></thead><tbody>${grid}</tbody></table>
@@ -14171,127 +14165,24 @@ let AGX_TP = null;
 function agxOpenTutorPay(key){
   if (!agxCfg().tutorPay){ toast('Activez « Paiement groupé par tuteur » dans les réglages (fondateur).'); return; }
   if (!['fondateur','admin','comptable'].includes((currentUser()||{}).role)){ toast('⛔ Non autorisé.'); return; }
-  AGX_TP = { key: key || '', year: new Date().getFullYear(), sel: {}, inc: {}, amt: {}, excl: {}, recv: '', adv: true, plan: null };
+  AGX_TP = { key: key || '', year: new Date().getFullYear(), sel: {}, inc: {}, amt: {} };
   if (key) agxTpInit(key);
   agxTpRender();
 }
 function agxTpInit(key){
   const g = agxTutorGroup(key); if (!g) return;
-  if (AGX_TP.key !== key){ AGX_TP.excl = {}; AGX_TP.recv = ''; }
-  AGX_TP.key = key; AGX_TP.sel = {}; AGX_TP.inc = {}; AGX_TP.amt = {}; AGX_TP.plan = null;
+  AGX_TP.key = key; AGX_TP.sel = {}; AGX_TP.inc = {}; AGX_TP.amt = {};
   const cur = nTodayYM();
-  g.kids.filter(s=>paymentStatusOf(s)==='payant' && !AGX_TP.excl[s.id]).forEach(s=>{
-    let late = []; try { late = studentDebtLedger(s.id).filter(m=>m.balance>0 && m.ym <= cur && m.ym >= agxTpFirstYM()).map(m=>m.ym); } catch(e){}
+  g.kids.filter(s=>paymentStatusOf(s)==='payant').forEach(s=>{
+    let late = []; try { late = studentDebtLedger(s.id).filter(m=>m.balance>0 && m.ym <= cur).map(m=>m.ym); } catch(e){}
     AGX_TP.sel[s.id] = late.length ? late : [cur];
     AGX_TP.inc[s.id] = true;
   });
 }
-/* ---- Montant global remis par le tuteur : répartition automatique ----
-   Règle : on solde d'abord les mois dus les plus anciens (tous enfants
-   confondus, mois par mois), puis — s'il reste de l'argent — on paie les
-   mois à venir (avance), toujours mois par mois et enfant par enfant.
-   Si l'argent ne suffit pas pour un mois, ce mois est payé en partie
-   (ex. la moitié) : il apparaîtra « partiel » sur la carte de l'enfant.
-   Rien n'est JAMAIS rendu au tuteur : tout reste (même minime) et tout
-   surplus est déduit des mois suivants, dans l'ordre chronologique des
-   mois puis des enfants (ordre d'inscription au markaz).
-   Rien n'est enregistré tant que vous ne touchez pas « Enregistrer ». */
-function agxTpKids(g){
-  const T = AGX_TP, d = s => String(s.arrival_date || s.enrollment_date || '9999-12-31').slice(0,10);
-  const cur = nTodayYM(), nxt = ymOf(new Date().getFullYear() + 1, 12);
-  return g.kids.filter(s=>paymentStatusOf(s)==='payant' && !T.excl[s.id] && (agxFeeAt(s, cur) > 0 || agxFeeAt(s, nxt) > 0))
-    .sort((a,b)=>d(a).localeCompare(d(b)) || String(a.birth_date||'9999').localeCompare(String(b.birth_date||'9999')) || agxSName(a).localeCompare(agxSName(b)));
-}
-/** Mois encore à payer (dus puis à venir), moins ce qui est déjà prévu dans la fenêtre (planned). */
-function agxTpSlots(kids, planned){
-  const cur = nTodayYM(), out = [], H = ymOf(Number(cur.slice(0,4)) + 10, Number(cur.slice(5,7)));
-  kids.forEach((s, ki)=>{
-    const pm = nPaidByMonth(s.id), taken = {}, pl = (planned && planned[s.id]) || {}, y0 = agxTpFirstYM();
-    let ledger = []; try { ledger = studentDebtLedger(s.id); } catch(e){}
-    ledger.filter(m=>m.balance > 0 && m.ym >= y0).forEach(m=>{ taken[m.ym] = 1; const need = Math.round(m.balance - (pl[m.ym]||0)); if (need > 0) out.push({ s, ki, ym:m.ym, need, kind:'arr' }); });
-    let due = []; try { due = nDueMonthsFor(s, H); } catch(e){}
-    due.filter(ym=>ym >= cur && !taken[ym]).forEach(ym=>{
-      let st = null; try { st = carteMonthState(s, ym, pm); } catch(e){}
-      if (st && (st.st === 'paye' || st.st === 'avant' || st.st === 'inactif')) return;
-      const need = Math.round(Math.max(0, agxFeeAt(s, ym) - (pm[ym]||0)) - (pl[ym]||0));
-      if (need > 0) out.push({ s, ki, ym, need, kind: ym === cur ? 'cur' : 'adv' });
-    });
-  });
-  const rank = { arr:0, cur:1, adv:2 };
-  return out.sort((a,b)=>a.ym.localeCompare(b.ym) || rank[a.kind]-rank[b.kind] || a.ki-b.ki);
-}
-function agxTpFill(slots, R, per){
-  for (const sl of slots){
-    if (R <= 0) break;
-    const t = Math.min(sl.need, R); R -= t;
-    const k = per[sl.s.id] = per[sl.s.id] || { lines:[], total:0 };
-    k.lines.push({ ym: sl.ym, amt: t, need: sl.need, kind: sl.kind, partial: t < sl.need }); k.total += t;
-  }
-  return R;
-}
-function agxTpDistribute(){
-  const T = AGX_TP, g = T && T.key ? agxTutorGroup(T.key) : null; if (!g) return null;
-  const R0 = Math.max(0, Math.round(Number(T.recv)||0));
-  if (!R0){ agxTpInit(T.key); return null; }
-  const per = {}, R = agxTpFill(agxTpSlots(agxTpKids(g), null), R0, per);
-  g.kids.filter(s=>paymentStatusOf(s)==='payant').forEach(s=>{
-    const k = per[s.id];
-    if (k && k.total > 0){ T.inc[s.id] = true; T.sel[s.id] = k.lines.map(l=>l.ym).sort(); T.amt[s.id] = k.total; }
-    else { T.inc[s.id] = false; T.sel[s.id] = []; delete T.amt[s.id]; }
-  });
-  const sum = kind => Object.values(per).reduce((a,k)=>a + k.lines.filter(l=>kind.indexOf(l.kind) !== -1).reduce((x,l)=>x+l.amt,0), 0);
-  T.plan = { recv: R0, used: R0 - R, left: R, arr: sum(['arr']), adv: sum(['cur','adv']), kids: per,
-             partial: Object.keys(per).reduce((a,sid)=>a.concat(per[sid].lines.filter(l=>l.partial).map(l=>({ sid, ym:l.ym, amt:l.amt, need:l.need }))), []) };
-  const first = Object.values(per).reduce((a,k)=>a.concat(k.lines.map(l=>l.ym)), []).sort()[0];
-  if (first) T.year = Number(first.slice(0,4));
-  return T.plan;
-}
-/** Après une modification à la main : le reste du montant remis est reporté sur les mois suivants. */
-function agxTpDistributeRest(){
-  const T = AGX_TP, g = T && T.key ? agxTutorGroup(T.key) : null; if (!g) return null;
-  const recv = Math.round(Number(T.recv)||0), kids = agxTpKids(g);
-  const amtOf = s => T.amt[s.id] !== undefined ? Number(T.amt[s.id])||0 : agxTpKidAmount(s);
-  const total = g.kids.filter(s=>paymentStatusOf(s)==='payant' && T.inc[s.id]).reduce((a,s)=>a + amtOf(s), 0);
-  const rest = recv - total; if (!(rest > 0)) return null;
-  const planned = {};
-  kids.filter(s=>T.inc[s.id]).forEach(s=>{
-    const pm = nPaidByMonth(s.id); let r = amtOf(s); const pl = planned[s.id] = {};
-    (T.sel[s.id]||[]).slice().sort().forEach(ym=>{ const room = Math.max(0, agxFeeAt(s, ym) - (pm[ym]||0)); const t = Math.min(room, r); if (t > 0){ pl[ym] = t; r -= t; } });
-  });
-  const per = {}, left = agxTpFill(agxTpSlots(kids, planned), rest, per);
-  Object.keys(per).forEach(sid=>{
-    const s = (DB.students||[]).find(x=>x.id===sid); const k = per[sid];
-    const wasInc = !!T.inc[sid], base = wasInc ? amtOf(s) : 0;
-    T.sel[sid] = (wasInc ? (T.sel[sid]||[]) : []).concat(k.lines.map(l=>l.ym)).filter((v,i,a)=>a.indexOf(v)===i).sort();
-    T.amt[sid] = base + k.total; T.inc[sid] = true;
-  });
-  T.plan = null;
-  return { added: rest - left, left, lines: Object.keys(per).reduce((a,sid)=>a.concat(per[sid].lines.map(l=>({ sid, ym:l.ym, amt:l.amt, partial:l.partial }))), []) };
-}
-function agxTpRestText(r){
-  return r.lines.map(l=>{ const s = (DB.students||[]).find(x=>x.id===l.sid) || {}; return (s.first_name||'') + ' — ' + monthYearLabel(l.ym) + ' : ' + fmtGNF(l.amt) + (l.partial ? ' (partiel)' : ''); }).join(', ');
-}
-function agxTpRestNow(){
-  const r = agxTpDistributeRest(); if (!r){ agxTpTotal(); return; }
-  const sc = document.getElementById('modalBody'), top = sc ? sc.scrollTop : 0;
-  agxTpRender(); if (sc) sc.scrollTop = top;
-  toast('↪️ Reste reporté sur les mois suivants : ' + agxTpRestText(r), 5000);
-}
-function agxTpPlanLine(sid){
-  const P = AGX_TP.plan, k = P && P.kids[sid]; if (!k) return '';
-  return k.lines.map(l=>`<span style="white-space:nowrap">${esc(monthYearLabel(l.ym))} : <b>${fmtGNF(l.amt)}</b>${l.partial?` <span style="color:#b45309">(partiel, reste ${fmtGNF(l.need - l.amt)})</span>`:''}${l.kind==='adv'?' <span style="color:#2563eb">(avance)</span>':''}</span>`).join(' · ');
-}
-function agxTpRecvChange(v){
-  AGX_TP.recv = v;
-  const sc = document.getElementById('modalBody'), top = sc ? sc.scrollTop : 0;
-  agxTpDistribute(); agxTpRender(); if (sc) sc.scrollTop = top;
-}
 function agxTpKidAmount(s){
-  const sel = AGX_TP.sel[s.id] || [], pm = nPaidByMonth(s.id);
-  return sel.reduce((a,ym)=>a + Math.max(0, agxFeeAt(s, ym) - (pm[ym]||0)), 0);
+  const sel = AGX_TP.sel[s.id] || [], fee = Number(s.monthly_fee)||0, pm = nPaidByMonth(s.id);
+  return sel.reduce((a,ym)=>a + Math.max(0, fee - (pm[ym]||0)), 0);
 }
-/** Remise à zéro activée : le paiement groupé ne prend pas les dettes des années précédentes. */
-function agxTpFirstYM(){ return agxYearReset() ? ymOf(new Date().getFullYear(), 1) : '0000-00'; }
 function agxTpRender(){
   const T = AGX_TP; const g = T.key ? agxTutorGroup(T.key) : null;
   const picker = `<div class="fg"><label class="fl">Tuteur * (nom, téléphone ou enfant)</label>
@@ -14313,12 +14204,12 @@ function agxTpRender(){
       }).join('');
       return `<div style="border:1px solid var(--line);border-left:4px solid ${T.inc[s.id]?'var(--brand)':'var(--line)'};border-radius:11px;padding:9px 10px;margin-bottom:8px;background:var(--panel)">
         <label style="display:flex;gap:8px;align-items:center;font-weight:800"><input type="checkbox" style="width:18px;height:18px" ${T.inc[s.id]?'checked':''} onchange="agxTpInc('${s.id}',this.checked)"> ${esc(agxSName(s))}
-          <span style="font-weight:600;font-size:11.5px;color:var(--muted)">· ${fmtGNF(agxFeeAt(s, nTodayYM()))}/mois</span></label>
+          <span style="font-weight:600;font-size:11.5px;color:var(--muted)">· ${fmtGNF(s.monthly_fee)}/mois</span></label>
         <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:7px">${months}</div>
-        <div style="font-size:11.5px;margin-top:6px">${T.plan && T.plan.kids[s.id] ? 'Répartition : ' + agxTpPlanLine(s.id) : sel.length?'Mois : <b>'+esc(sel.slice().sort().map(monthYearLabel).join(', '))+'</b>':'<span style="color:var(--muted)">Aucun mois coché</span>'}</div>
+        <div style="font-size:11.5px;margin-top:6px">${sel.length?'Mois : <b>'+esc(sel.slice().sort().map(monthYearLabel).join(', '))+'</b>':'<span style="color:var(--muted)">Aucun mois coché</span>'}</div>
         <div class="fg2" style="margin-top:6px"><div class="fg" style="margin-bottom:0"><label class="fl">Montant pour cet enfant (GNF)</label>
-          <input class="fi" type="number" min="0" value="${val||''}" oninput="AGX_TP.amt['${s.id}']=Number(this.value)||0;AGX_TP.plan=null;agxTpTotal()"></div>
-          <div class="fg" style="margin-bottom:0;display:flex;align-items:flex-end"><button class="fb fb-ghost fb-sm" onclick="delete AGX_TP.amt['${s.id}'];AGX_TP.plan=null;agxTpRender()">↺ ${fmtGNF(auto)}</button></div></div>
+          <input class="fi" type="number" min="0" value="${val||''}" oninput="AGX_TP.amt['${s.id}']=Number(this.value)||0;agxTpTotal()"></div>
+          <div class="fg" style="margin-bottom:0;display:flex;align-items:flex-end"><button class="fb fb-ghost fb-sm" onclick="delete AGX_TP.amt['${s.id}'];agxTpRender()">↺ ${fmtGNF(auto)}</button></div></div>
       </div>`;
     }).join('') : `<div class="empty-state" style="padding:20px">Aucun enfant « payant » pour ce tuteur.</div>`;
   }
@@ -14328,21 +14219,10 @@ function agxTpRender(){
     ${g?`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 8px">
       <button class="fb fb-ghost fb-sm" onclick="AGX_TP.year--;agxTpRender()">◀</button><span style="font-size:12px">Année : <b style="font-size:15px;color:var(--gold-light)">${T.year}</b></span>
       <button class="fb fb-ghost fb-sm" onclick="AGX_TP.year++;agxTpRender()">▶</button></div>
-      <div style="border:1.5px solid var(--gold);border-radius:12px;padding:10px 11px;margin-bottom:10px;background:rgba(212,160,60,.07)">
-        <label class="fl">💰 Montant remis par le tuteur (GNF) — facultatif</label>
-        <div style="display:flex;gap:6px"><input class="fi" type="number" min="0" inputmode="numeric" id="agxTpRecv" value="${esc(T.recv)}" placeholder="Ex. 400000" onchange="agxTpRecvChange(this.value)" onkeydown="if(event.key==='Enter'){this.blur();}">
-          <button class="fb fb-gold" style="white-space:nowrap" onclick="agxTpRecvChange((document.getElementById('agxTpRecv')||{}).value)">⚖️ Répartir</button></div>
-        
-        <div style="font-size:11.5px;color:var(--muted);margin-top:6px">La somme est répartie automatiquement entre les enfants : d'abord les mois dus les plus anciens, mois par mois et enfant par enfant (ordre d'inscription), puis les mois suivants. Rien n'est rendu : un reste, même petit, est déduit du mois suivant (payé en partie) et un surplus paie les mois à venir.</div>
-        ${T.plan?`<div style="margin-top:8px;font-size:12.5px;line-height:1.55;border-top:1px dashed var(--line);padding-top:7px">
-          Reçu : <b>${fmtGNF(T.plan.recv)}</b> → mois dus soldés : <b>${fmtGNF(T.plan.arr)}</b>${T.plan.adv?` · avances : <b style="color:#2563eb">${fmtGNF(T.plan.adv)}</b>`:''}
-          ${T.plan.partial.length?`<br>Payé en partie : ${T.plan.partial.map(x=>{ const s = (DB.students||[]).find(z=>z.id===x.sid)||{}; return '<b>'+esc(s.first_name||'')+'</b> — '+esc(monthYearLabel(x.ym))+' ('+fmtGNF(x.amt)+' sur '+fmtGNF(x.need)+')'; }).join(', ')}`:''}
-          ${T.plan.left>0?`<br><b style="color:#b91c1c">${fmtGNF(T.plan.left)} sans mois à payer</b> — aucun mois dû ni à venir pour ces enfants (sortie enregistrée ou mensualité nulle).`:''}</div>`:''}
-      </div>
       ${body}
       <div class="fg2"><div class="fg"><label class="fl">Date du paiement</label><input class="fi" type="date" id="agxTpDate" value="${esc(T.date||todayStr())}" onchange="AGX_TP.date=this.value"></div>
         <div class="fg"><label class="fl">Motif</label><select class="fi" id="agxTpLabel" onchange="AGX_TP.label=this.value"><option ${T.label!=='Internat'?'selected':''}>Frais de scolarité</option><option ${T.label==='Internat'?'selected':''}>Internat</option></select></div></div>
-      <div class="card" style="text-align:center;margin:4px 0 10px;padding:10px"><div class="fl">Total à encaisser</div><div id="agxTpTot" style="font-size:22px;font-weight:800;color:var(--gold-light)">—</div><div id="agxTpGap" style="font-size:12px;margin-top:3px"></div></div>
+      <div class="card" style="text-align:center;margin:4px 0 10px;padding:10px"><div class="fl">Total à encaisser</div><div id="agxTpTot" style="font-size:22px;font-weight:800;color:var(--gold-light)">—</div></div>
       ${isComptable()?'<p style="color:var(--muted);font-size:11.5px;margin-bottom:8px">Les paiements attendront l’approbation du fondateur, comme d’habitude.</p>':''}
       <button class="fb fb-gold" style="width:100%" onclick="agxTpSave()">💾 Enregistrer + Reçus</button>`:''}
     <button class="fb fb-ghost" style="width:100%;margin-top:8px" onclick="closeModal()">Annuler</button>`);
@@ -14357,23 +14237,15 @@ function agxTpSearch(q){
 }
 function agxTpToggle(sid, ym, on){
   const l = (AGX_TP.sel[sid] || []).filter(x=>x!==ym); if (on) l.push(ym); AGX_TP.sel[sid] = l;
-  delete AGX_TP.amt[sid]; AGX_TP.plan = null;
+  delete AGX_TP.amt[sid];
   const sc = document.getElementById('modalBody'); const top = sc ? sc.scrollTop : 0;
   agxTpRender(); if (sc) sc.scrollTop = top;
 }
-function agxTpInc(sid, on){ AGX_TP.inc[sid] = !!on; if (on) delete AGX_TP.excl[sid]; else AGX_TP.excl[sid] = true;
-  if (AGX_TP.recv) agxTpDistribute();
-  else if (on && !(AGX_TP.sel[sid]||[]).length){ const cur = nTodayYM(); let late = []; try { late = studentDebtLedger(sid).filter(m=>m.balance>0 && m.ym <= cur && m.ym >= agxTpFirstYM()).map(m=>m.ym); } catch(e){} AGX_TP.sel[sid] = late.length ? late : [cur]; }
-  const sc = document.getElementById('modalBody'); const top = sc ? sc.scrollTop : 0; agxTpRender(); if (sc) sc.scrollTop = top; }
+function agxTpInc(sid, on){ AGX_TP.inc[sid] = !!on; const sc = document.getElementById('modalBody'); const top = sc ? sc.scrollTop : 0; agxTpRender(); if (sc) sc.scrollTop = top; }
 function agxTpTotal(){
   const T = AGX_TP, g = T && T.key ? agxTutorGroup(T.key) : null, el = document.getElementById('agxTpTot'); if (!g || !el) return 0;
   const tot = g.kids.filter(s=>paymentStatusOf(s)==='payant' && T.inc[s.id]).reduce((a,s)=>a + (T.amt[s.id] !== undefined ? T.amt[s.id] : agxTpKidAmount(s)), 0);
-  el.textContent = fmtGNF(tot);
-  const gp = document.getElementById('agxTpGap'), rv = Math.round(Number(T.recv)||0);
-  if (gp) gp.innerHTML = rv ? (rv === tot ? '<span style="color:#16a34a">= montant remis par le tuteur</span>'
-    : rv > tot ? `<span style="color:#b45309">Reste ${fmtGNF(rv - tot)} du montant remis (${fmtGNF(rv)}) : il sera déduit des mois suivants à l’enregistrement.</span> <button type="button" class="fb fb-ghost fb-sm" style="margin-top:5px" onclick="agxTpRestNow()">↪️ Reporter le reste maintenant</button>`
-    : `<span style="color:#b45309">Dépasse le montant remis (${fmtGNF(rv)}) de ${fmtGNF(tot - rv)}</span>`) : '';
-  return tot;
+  el.textContent = fmtGNF(tot); return tot;
 }
 let AGX_WA_MUTE = false;
 (function(){
@@ -14390,18 +14262,8 @@ function agxTpSave(){
   if (!todo.length){ toast('Cochez au moins un enfant avec un montant.'); return; }
   const noMonth = todo.find(x=>!x.months.length);
   if (noMonth){ toast('Cochez au moins un mois pour ' + agxSName(noMonth.s) + '.'); return; }
-  let total = todo.reduce((a,x)=>a+x.amount,0); const recv = Math.round(Number(T.recv)||0);
-  let carried = null;
-  if (recv && recv > total){
-    carried = agxTpDistributeRest();
-    if (carried && carried.added > 0){ agxTpRender(); return agxTpSave(true, carried); }
-  }
-  const pre = arguments[1] || null;
-  let msg = 'Encaisser ' + fmtGNF(total) + ' pour ' + todo.length + ' enfant(s) de ' + (g.name||'ce tuteur') + ' ?';
-  if (pre && pre.added > 0) msg += '\n\nLe reste du montant remis (' + fmtGNF(pre.added) + ') a été déduit des mois suivants : ' + agxTpRestText(pre) + '.';
-  if (recv && recv > total) msg += '\n\n' + fmtGNF(recv - total) + ' ne correspondent à aucun mois à payer pour ces enfants (aucun mois dû ni à venir).';
-  if (recv && recv < total) msg += '\n\nAttention : le total dépasse le montant remis (' + fmtGNF(recv) + ').';
-  if (!confirm(msg)) return;
+  const total = todo.reduce((a,x)=>a+x.amount,0);
+  if (!confirm('Encaisser ' + fmtGNF(total) + ' pour ' + todo.length + ' enfant(s) de ' + (g.name||'ce tuteur') + ' ?')) return;
   const pays = [];
   AGX_WA_MUTE = true;
   try { todo.forEach(x=>{ pays.push(recordPayment({ student_id: x.s.id, amount: x.amount, label, date, for_months: x.months })); }); }
@@ -14410,7 +14272,6 @@ function agxTpSave(){
   const no = 'RGT-' + y + '-' + String(recs.filter(r=>String(r.no||'').indexOf('RGT-'+y+'-')===0).length + 1).padStart(4,'0');
   const rec = { id: uid('rgt'), no, date, tutor_key: g.key, tutor_name: g.name||'', tutor_phone: g.phone||'', label,
     payment_ids: pays.map(p=>p.id), total, at: Date.now(), by: agxUName(currentUser()) };
-  if (recv){ rec.received = recv; if (pre && pre.added > 0) rec.carried = pre.added; }
   recs.push(rec); saveDB();
   logAction('Paiement groupé par tuteur', no + ' — ' + (g.name||'') + ' — ' + fmtGNF(total) + ' (' + todo.length + ' enfant(s))');
   closeModal();
@@ -14419,26 +14280,11 @@ function agxTpSave(){
   agxTpNotify(rec);
   if (currentPage === 'paiements') renderPaiements(); else if (currentPage === 'cartes') renderCartesPaiement();
 }
-/** Mois réglés par un versement, avec mention partiel / soldé / avance. */
-function agxPayDetail(p){
-  const s = (DB.students||[]).find(x=>x.id===p.student_id); if (!s) return paymentMonthsLabel(p);
-  let al = null; try { al = nTuitionAlloc(s.id); } catch(e){}
-  const l = al && al.byPay[p.id]; if (!l || !l.length) return paymentMonthsLabel(p);
-  const cur = nTodayYM(), m = {};
-  l.forEach(x=>{ m[x.ym] = (m[x.ym]||0) + x.amt; });
-  return Object.keys(m).sort().map(ym=>{
-    const fee = agxFeeAt(s, ym), a = Math.round(m[ym]), full = Math.round(al.paid[ym]||0) >= fee;
-    let t = monthYearLabel(ym);
-    if (fee && a < fee) t += full ? ' (solde ' + fmtGNF(a) + ')' : ' (' + fmtGNF(a) + ' — partiel, reste ' + fmtGNF(fee - Math.round(al.paid[ym]||0)) + ')';
-    if (ym > cur) t += ' — avance';
-    return t;
-  }).join(', ');
-}
 function agxTpText(rec){
   const pays = rec.payment_ids.map(id=>(DB.payments||[]).find(p=>p.id===id)).filter(Boolean);
   let t = `✅ *${DB.centerName||'AGM'}* — Paiement reçu\n\nCher parent ${rec.tutor_name||''}, nous confirmons la bonne réception de votre paiement groupé :\n\n`;
-  pays.forEach(p=>{ const s = (DB.students||[]).find(x=>x.id===p.student_id) || {}; t += `👤 ${agxSName(s)} — ${fmtGNF(p.amount)}${paymentMonths(p).length?' ('+agxPayDetail(p)+')':''} · reçu ${p.receipt_no}\n`; });
-  t += `\n💰 Total encaissé : *${fmtGNF(rec.total)}*${rec.received?`\n💵 Montant remis : ${fmtGNF(rec.received)}${rec.returned?` (rendu : ${fmtGNF(rec.returned)})`:''}`:''}\n🧾 Reçu récapitulatif N° ${rec.no}\n🗓️ Date : ${rec.date}\n`;
+  pays.forEach(p=>{ const s = (DB.students||[]).find(x=>x.id===p.student_id) || {}; t += `👤 ${agxSName(s)} — ${fmtGNF(p.amount)}${paymentMonths(p).length?' ('+paymentMonthsLabel(p)+')':''} · reçu ${p.receipt_no}\n`; });
+  t += `\n💰 Total : *${fmtGNF(rec.total)}*\n🧾 Reçu récapitulatif N° ${rec.no}\n🗓️ Date : ${rec.date}\n`;
   let rest = 0; pays.forEach(p=>{ const s = (DB.students||[]).find(x=>x.id===p.student_id); if (s) rest += agxKidDue(s).total; });
   t += rest > 0 ? `\n⚠️ Reste à régler pour vos enfants : *${fmtGNF(rest)}*\n` : `\n🎉 Vos enfants sont à jour.\n`;
   return t + `\nJazakallahou khayran.`;
@@ -14466,7 +14312,7 @@ function agxPrintTutorReceipt(recId){
   const pays = rec.payment_ids.map(id=>(DB.payments||[]).find(p=>p.id===id)).filter(Boolean);
   const P = nThemeColor();
   const rows = pays.map(p=>{ const s = (DB.students||[]).find(x=>x.id===p.student_id) || {};
-    return `<tr><td><b>${esc(agxSName(s))}</b><div class="mut">${esc(s.matricule||'')}</div></td><td style="font-size:8.5pt">${esc(agxPayDetail(p)||p.label)}</td><td class="mono" style="font-size:8pt">${esc(p.receipt_no)}</td><td class="r"><b>${fmtGNF(p.amount)}</b></td></tr>`; }).join('');
+    return `<tr><td><b>${esc(agxSName(s))}</b><div class="mut">${esc(s.matricule||'')}</div></td><td style="font-size:8.5pt">${esc(paymentMonthsLabel(p)||p.label)}</td><td class="mono" style="font-size:8pt">${esc(p.receipt_no)}</td><td class="r"><b>${fmtGNF(p.amount)}</b></td></tr>`; }).join('');
   const pending = pays.some(p=>p.status==='pending');
   const body = `<div class="rc">
     <div class="hd"><img src="${DB.centerLogo||AGM_LOGO}"><div><div class="nm">${esc(DB.centerName||'AGM')}</div><div class="ad">${esc(DB.centerAddress||'')}${DB.centerPhone?' · '+esc(DB.centerPhone):''}</div></div></div>
@@ -14477,7 +14323,6 @@ function agxPrintTutorReceipt(recId){
     <div class="row"><span>Reçu par</span><b>${esc(rec.by||'')}</b></div>
     <table><thead><tr><th>Enfant</th><th>Mois</th><th>Reçu</th><th>Montant</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="amt">${fmtGNF(rec.total)}</div><div class="let">${esc(nombreEnLettres(Math.round(rec.total)))} francs guinéens</div>
-    ${rec.received?`<div class="row" style="margin-top:2mm"><span>Montant remis par le tuteur</span><b>${fmtGNF(rec.received)}</b></div>${rec.carried?`<div class="row"><span>Dont reste reporté sur les mois suivants</span><b>${fmtGNF(rec.carried)}</b></div>`:''}${rec.returned?`<div class="row"><span>Rendu au tuteur (non encaissé)</span><b>${fmtGNF(rec.returned)}</b></div>`:''}`:''}
     <div class="st" style="color:${pending?'#b45309':P}">${pending?'EN ATTENTE D’APPROBATION':'VALIDÉ'}</div>
     <div class="sgs"><div class="agx-sgb"><div class="agx-sgl">Le payeur</div><div class="agx-sga" style="height:18mm"></div><div class="agx-sgn"></div></div>${agxSignBlock('receipts', 'Pour le markaz')}</div>
     <div class="ft">Édité le ${new Date().toLocaleString('fr-FR')} — AGM</div></div>`;
@@ -14627,11 +14472,6 @@ function agxPrintTransfer(id){
   const doc = agxGet('agxDocs').find(d=>d.id===x.doc_id) || { no: x.doc_no||'—', code:'—', type:'TRF', holder_name:x.name, date: todayStr() };
   const dup = agxBumpPrint(doc);
   const P = nThemeColor(), c = agxCfg(), s = (DB.students||[]).find(st=>st.id===x.student_id) || {};
-  const arc = (DB.archives||[]).filter(a=>a.student_id===x.student_id && a.snapshot && a.snapshot.photo).slice(-1)[0];
-  const photo = s.photo || (arc && arc.snapshot.photo) || '';
-  const g = agxSign(), stampOn = !!c.sign.transfert && !!g.stamp;
-  const photoBox = `<div class="ph">${photo?`<img class="phi" src="${esc(photo)}" alt="">`:`<div class="phe">Coller la photo<br>de l’élève</div>`}
-      ${photo && stampOn?`<img class="phs" src="${g.stamp}" alt="">`:''}<div class="phl">Photo de l’élève</div></div>`;
   const f = agxFounderName(), city = agxCity();
   let money = '';
   if (x.show_money && s.id){ const d = agxKidDue(s); money = d.total > 0 ? `Reste dû à la date de départ : <b>${fmtGNF(d.total)}</b>.` : 'L’élève est à jour de ses paiements à la date de départ.'; }
@@ -14642,7 +14482,7 @@ function agxPrintTransfer(id){
       ${agxOfficialHead('شهادة انتقال')}
       <div class="tt">CERTIFICAT DE TRANSFERT</div><div class="st">Certificat de départ — autorisation de quitter le markaz</div>
       <p class="intro">Je soussigné(e) <b>${esc(f||'…………………………')}</b>, ${esc(c.signTitle.replace(/^le\s+/i,'').replace(/^la\s+/i,'').toLowerCase())} du markaz <b>${esc(DB.centerName||'')}</b>, certifie que l’élève désigné ci-dessous a fréquenté notre établissement et est autorisé(e) à le quitter pour poursuivre sa formation ailleurs.</p>
-      <div class="tw"><table class="t">
+      <table class="t">
         ${row('Nom et prénom', `<b style="font-size:12pt">${esc(x.name)}</b>`)}
         ${row('Matricule', `<span class="mono">${esc(x.matricule)}</span>`)}
         ${row('Date de naissance', esc(x.birth_date?oFr(x.birth_date):''))}
@@ -14655,7 +14495,7 @@ function agxPrintTransfer(id){
         ${row('Enseignant', esc(agxTeacherName(x.teacher_id)))}
         ${row('Markaz / école d’accueil', esc(x.destination))}
         ${row('Motif du départ', esc(x.reason))}
-      </table>${photoBox}</div>
+      </table>
       <div class="ap"><div class="aph">Appréciation de l’enseignant : <b>${esc(x.teacher_mention||'')}</b> · Conduite : <b>${esc(x.conduct||'')}</b></div><div class="apt">${esc(x.teacher_appr||'')}</div></div>
       <div class="ap"><div class="aph">Appréciation du fondateur : <b>${esc(x.founder_mention||'')}</b></div><div class="apt">${esc(x.founder_appr||'')}</div></div>
       ${money?`<p class="intro" style="margin:2mm 0">${money}</p>`:''}
@@ -14682,13 +14522,7 @@ function agxCertCss(){
     .intro{font-family:Georgia,serif;font-size:10pt;line-height:1.42;text-align:justify;margin:1.2mm 0}
     table.t{width:100%;border-collapse:collapse;margin:1.5mm 0;font-size:9.6pt;background:rgba(255,255,255,.72)}
     table.t td{border-bottom:1px dotted #9aa;padding:1.05mm 2mm;vertical-align:top}
-    td.l{width:50mm;color:#444;font-size:8.8pt;text-transform:uppercase;letter-spacing:.03em}
-    .tw{display:flex;gap:3.5mm;align-items:flex-start}.tw table.t{flex:1;min-width:0}
-    .ph{flex:0 0 32mm;position:relative;margin-top:1.5mm;text-align:center}
-    .phi{width:32mm;height:40mm;object-fit:cover;border-radius:1.5mm;border:.5mm solid #fff;box-shadow:0 0 0 .35mm ${P};display:block;background:#fff}
-    .phe{width:32mm;height:40mm;border:.4mm dashed ${P};border-radius:1.5mm;display:flex;align-items:center;justify-content:center;font-size:7.5pt;color:#777;background:rgba(255,255,255,.8)}
-    .phs{position:absolute;left:-7mm;top:24mm;width:20mm;height:20mm;object-fit:contain;opacity:.8;mix-blend-mode:multiply;transform:rotate(-12deg)}
-    .phl{font-size:7pt;color:#555;margin-top:1mm}
+    td.l{width:58mm;color:#444;font-size:8.8pt;text-transform:uppercase;letter-spacing:.03em}
     .ap{border:1px solid ${A};border-left:4px solid ${P};border-radius:2mm;padding:1.3mm 3mm;margin:1.2mm 0;background:rgba(255,255,255,.8)}
     .aph{font-size:9.5pt}.apt{font-family:Georgia,serif;font-style:italic;font-size:10pt;min-height:5mm;margin-top:.8mm}
     .fait{text-align:right;font-family:Georgia,serif;font-size:10pt;margin:1.5mm 0 0}
@@ -15728,358 +15562,1313 @@ function agxSheetUnlock(){
   };
 })();
 
+</script>
+
+<!-- =====================================================================
+     ███  MODULE Y — ÉLÈVE : FILIATION, TÉLÉPHONES DU PÈRE ET DE LA MÈRE,
+          VISITES MÉDICALES · PORTAIL D'ACCUEIL (ADMINISTRATION /
+          DIRECTION) · BLOCS DE MARKAZ A / B / C            (28/11/2026)
+     ---------------------------------------------------------------------
+     1. INSCRIPTION DE L'ÉLÈVE
+        - Filiation : nom du père, téléphone du père, nom de la mère,
+          téléphone de la mère (fiche « Nouvel élève » et « Modifier »).
+          Champs ajoutés sur la fiche : father_name, father_phone,
+          mother_name, mother_phone — renseignés seulement s'ils sont
+          saisis. Le tuteur reste tel quel (rappels WhatsApp inchangés).
+        - « Versets par jour » est retiré du formulaire d'inscription :
+          le rythme par défaut (3) s'applique et se règle comme avant
+          dans l'onglet Planning.
+        - Visite médicale : liste de maladies à cocher (ou « aucune
+          maladie constatée »), autre maladie, centre/médecin,
+          observations. Rangée dans le champ ajouté medical_visits de
+          l'élève. Dossier médical par élève : visites suivantes,
+          modification, suppression, impression A4.
+
+     2. PORTAIL D'ACCUEIL (repris d'AGV)
+        Après la connexion du fondateur ou d'un administrateur : barre
+        avec logo, compte connecté et déconnexion, puis les tuiles
+        Administration, Direction et une tuile par markaz.
+        - Administration : rassemble les outils existants (Réglages,
+          fiche de renseignement, blocs, enseignants, personnel,
+          comptes, salaires, finances, dépenses, historique, archives).
+          Chaque tuile ouvre l'outil qui existait déjà.
+        - Direction (fondateur) : bandeaux élèves / recettes / dépenses
+          / solde / impayés — à gauche le markaz ouvert, à droite le
+          total de tous les markaz — puis une carte par markaz.
+          Lecture seule.
+        - Bouton « 🏠 Portail » dans le menu pour y revenir.
+
+     3. BLOCS DE MARKAZ — 3 markaz au total : A (le markaz actuel), B, C
+        - A reste EXACTEMENT où il est : agm_markaz/<id>/data et la clé
+          locale agcm_db_v1. Rien n'y est déplacé ni réécrit.
+        - B et C vivent dans un nœud AJOUTÉ :
+            agm_markaz/<id>/blocs/_meta/<B|C>  → nom, date de création
+            agm_markaz/<id>/blocs/<B|C>/data   → même structure que A
+          et localement sous agcm_db_v1__bloc_B / __bloc_C.
+        - Mécanisme : quand B ou C est ouvert, la lecture/écriture de
+          « agcm_db_v1 » et du chemin « …/data » est redirigée vers le
+          bloc. Le reste de l'application n'est pas modifié.
+        - Licence, code d'accès (info) : communs aux trois markaz.
+        - Chaque markaz a ses élèves, enseignants, comptes, paiements.
+          Le fondateur entre dans tous ; les autres comptes entrent dans
+          le markaz où ils ont été créés (la connexion les y conduit).
+        - Un markaz neuf est créé VIDE (seul le compte du fondateur y
+          est posé pour qu'il puisse y entrer).
+
+     Aucune donnée existante modifiée, aucune structure changée.
+     Console : agmBlocs()
+     ===================================================================== -->
+<script>
 /* ---------------------------------------------------------------------
-   15) NOUVELLE ANNÉE — remise à zéro des dettes (réglable), cartes
-       vierges / cartes avec récapitulatif de l'année précédente,
-       mensualité minimum par année (internat / externat).
-       La fiche de chaque élève garde le montant enregistré : rien n'est
-       réécrit. Les calculs (cartes, dettes, rappels, paiements) utilisent
-       le montant ajusté, mois par mois, à partir de la date d'effet.
+   0) BLOCS — ÉTAT DE L'APPAREIL ET REDIRECTIONS
    ------------------------------------------------------------------- */
-function agxYearReset(){ return !!(DB && DB.agxCfg && DB.agxCfg.yearReset === true); }
-function agxFeeMin(){
-  const f = (DB && DB.agxCfg && DB.agxCfg.feeMin && typeof DB.agxCfg.feeMin === 'object') ? DB.agxCfg.feeMin : {};
-  return { on: f.on === true, years: (f.years && typeof f.years === 'object') ? f.years : {}, custom: (f.custom && typeof f.custom === 'object') ? f.custom : {} };
+const AGY_LETTRES = ['A','B','C'];      // 3 markaz au total : A = le markaz actuel, puis B et C
+const AGY_STATE_KEY = 'agm_blocs_v1';
+const _agyLsGet = Storage.prototype.getItem;
+const _agyLsSet = Storage.prototype.setItem;
+const _agyLsDel = Storage.prototype.removeItem;
+function agyRawGet(k){ try { return _agyLsGet.call(window.localStorage, k); } catch(e){ return null; } }
+function agyRawSet(k, v){ try { _agyLsSet.call(window.localStorage, k, v); return true; } catch(e){ console.warn('AGM-Y stockage', e && e.name); return false; } }
+function agyRawDel(k){ try { _agyLsDel.call(window.localStorage, k); } catch(e){} }
+function agyState(){ try { const s = JSON.parse(agyRawGet(AGY_STATE_KEY) || 'null'); return (s && typeof s === 'object') ? s : {}; } catch(e){ return {}; } }
+function agySaveState(s){ agyRawSet(AGY_STATE_KEY, JSON.stringify(s || {})); }
+/** Markaz ouvert sur cet appareil : 'A' (markaz principal), 'B' ou 'C'. */
+function agyActif(){ if (window._agyForceA) return 'A'; const s = agyState(); return AGY_LETTRES.indexOf(s.actif) > 0 ? s.actif : 'A'; }
+function agyKey(L){ return L === 'A' ? DB_KEY : DB_KEY + '__bloc_' + L; }
+function agyMk(){ return (typeof DB !== 'undefined' && DB && DB.markazInfo && DB.markazInfo.markazId) || agyState().mk || null; }
+function agyChemin(L, mk){ mk = mk || agyMk(); return L === 'A' ? 'agm_markaz/' + mk + '/data' : 'agm_markaz/' + mk + '/blocs/' + L + '/data'; }
+function agyArr(v){ if (Array.isArray(v)) return v.filter(x=>x!==null && x!==undefined); if (v && typeof v === 'object') return Object.keys(v).map(k=>v[k]).filter(x=>x!==null && x!==undefined); return []; }
+function agyMeta(){ return agyState().meta || {}; }
+/** Markaz connus de l'établissement, dans l'ordre A, B, C. */
+function agyBlocsConnus(){ const m = agyMeta(); return ['A'].concat(AGY_LETTRES.slice(1).filter(L => m[L])); }
+function agyLocal(L){ try { return JSON.parse(agyRawGet(agyKey(L)) || 'null'); } catch(e){ return null; } }
+function agyNom(L, data){
+  if (L === agyActif() && typeof DB !== 'undefined' && DB && DB.centerName) return DB.centerName;
+  if (data && data.centerName) return data.centerName;
+  const st = agyState();
+  if (st.noms && st.noms[L]) return st.noms[L];
+  const m = (st.meta || {})[L]; if (m && m.nom) return m.nom;
+  return L === 'A' ? 'Markaz principal' : 'Markaz ' + L;
 }
-function agxFeeOverrides(){ const o = DB && DB.agxCfg && DB.agxCfg.feeOverride; return (o && typeof o === 'object') ? o : {}; }
-function agxFeeMinOn(){ const F = agxFeeMin(); return F.on && Object.keys(F.years).length > 0; }
-/** Règle en vigueur pour un mois : celle de l'année la plus récente dont la date d'effet est atteinte. */
-function agxFeeRuleFor(ym){
-  const F = agxFeeMin(); let best = null;
-  Object.keys(F.years).forEach(y=>{ const r = F.years[y]; if (!r) return; const from = String(r.from || (y + '-01'));
-    if (from <= ym && (!best || Number(y) > Number(best.year))) best = Object.assign({ year: y }, r, { from }); });
-  return best;
-}
-let AGX_SWAP = null;        // montants d'origine pendant un calcul d'affichage (jamais enregistrés)
-function agxBaseFee(s){ return (AGX_SWAP && s && AGX_SWAP.has(s.id)) ? AGX_SWAP.get(s.id) : (Number(s && s.monthly_fee) || 0); }
-/** Mensualité appliquée à un élève pour un mois donné. */
-function agxFeeAt(s, ym){
-  const base = agxBaseFee(s);
-  if (!s || !agxFeeMinOn() || paymentStatusOf(s) !== 'payant') return base;
-  const r = agxFeeRuleFor(ym); if (!r) return base;
-  const ov = agxFeeOverrides()[s.id]; if (ov && Number(ov.at||0) >= Number(r.at||0)) return base;      // montant modifié par le personnel
-  const cu = (agxFeeMin().custom[r.year] || {})[s.id];
-  if (cu !== undefined && cu !== null && cu !== '') return Number(cu) || 0;                             // montant particulier fixé par le fondateur
-  const min = Number(s.category === 'internat' ? r.internat : r.externat) || 0;
-  return Math.max(base, min);
-}
-/** Exécute un affichage avec les mensualités du mois « ym » (restaurées aussitôt, jamais enregistrées). */
-function agxWithFees(ym, fn){
-  if (!agxFeeMinOn() || AGX_SWAP) return fn();
-  const m = new Map();
-  (DB.students||[]).forEach(s=>{ if (!s || paymentStatusOf(s) !== 'payant') return; const f = agxFeeAt(s, ym), b = Number(s.monthly_fee)||0; if (f !== b){ m.set(s.id, b); s.monthly_fee = f; } });
-  if (!m.size) return fn();
-  AGX_SWAP = m;
-  try { return fn(); }
-  finally { (DB.students||[]).forEach(s=>{ if (s && m.has(s.id)) s.monthly_fee = m.get(s.id); }); AGX_SWAP = null; }
-}
+function agyRetenirNom(L, nom){ if (!nom) return; const st = agyState(); st.noms = st.noms || {}; if (st.noms[L] !== nom){ st.noms[L] = nom; agySaveState(st); } }
+
+/* Redirection de la clé locale de la base (et des marqueurs « rappels du jour »
+   de la session) vers le markaz ouvert. Le markaz A garde ses clés d'origine. */
 (function(){
-  if (window._agxFeeHooked) return; window._agxFeeHooked = true;
-  /* Sécurité : si une sauvegarde survenait pendant un affichage, les montants d'origine sont remis avant d'écrire. */
-  const _save = saveDB;
-  saveDB = function(){
-    if (!AGX_SWAP) return _save.apply(this, arguments);
-    const m = AGX_SWAP, tmp = new Map();
-    (DB.students||[]).forEach(s=>{ if (s && m.has(s.id)){ tmp.set(s.id, s.monthly_fee); s.monthly_fee = m.get(s.id); } });
-    AGX_SWAP = null;
-    try { return _save.apply(this, arguments); }
-    finally { (DB.students||[]).forEach(s=>{ if (s && tmp.has(s.id)) s.monthly_fee = tmp.get(s.id); }); AGX_SWAP = m; }
-  };
-  /* 1) État d'un mois sur la carte : avec la mensualité de ce mois. */
-  const _cms = carteMonthState;
-  carteMonthState = function(s, ym, paidMap){
-    if (!agxFeeMinOn() || !s) return _cms.apply(this, arguments);
-    const f = agxFeeAt(s, ym);
-    if (f === (Number(s.monthly_fee)||0)) return _cms.apply(this, arguments);
-    return _cms.call(this, Object.assign({}, s, { monthly_fee: f }), ym, paidMap);
-  };
-  /* 2) Répartition des versements : chaque mois avec sa propre mensualité. */
-  const _alloc = nTuitionAlloc;
-  nTuitionAlloc = function(studentId){
-    if (!agxFeeMinOn()) return _alloc.apply(this, arguments);
-    const s = (DB.students||[]).find(x=>x.id===studentId);
-    if (!s || paymentStatusOf(s) !== 'payant') return _alloc.apply(this, arguments);
-    const feeOf = ym => agxFeeAt(s, ym);
-    const R = { paid:{}, dates:{}, byPay:{}, auto:{}, left:{} };
-    const pays = (DB.payments||[]).filter(p=>p.student_id===studentId && nIsTuitionPay(p, s))
-      .sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')) || String(a.receipt_no||'').localeCompare(String(b.receipt_no||'')));
-    const add = (p, ym, amt)=>{ if (!(amt > 0)) return; R.paid[ym] = (R.paid[ym]||0) + amt;
-      if (String(p.date||'') > String(R.dates[ym]||'')) R.dates[ym] = String(p.date||''); (R.byPay[p.id] = R.byPay[p.id] || []).push({ ym, amt }); };
-    pays.filter(p=>paymentMonths(p).length).forEach(p=>{
-      const ms = paymentMonths(p).map(String).filter((v,i,a)=>/^\d{4}-\d{2}$/.test(v) && a.indexOf(v)===i).sort();
-      if (!ms.length) return;
-      let r = Number(p.amount)||0;
-      if (ms.some(ym=>feeOf(ym) > 0)){
-        ms.forEach(ym=>{ const room = Math.max(0, feeOf(ym) - (R.paid[ym]||0)); const t = Math.min(room, r); if (t > 0){ add(p, ym, t); r -= t; } });
-        if (r > 0.0001) ms.forEach(ym=>add(p, ym, r/ms.length));
-      } else ms.forEach(ym=>add(p, ym, r/ms.length));
-    });
-    const loose = pays.filter(p=>!paymentMonths(p).length);
-    if (loose.length){
-      let due = []; try { due = nDueMonthsFor(s).filter(ym=>feeOf(ym) > 0); } catch(e){}
-      loose.forEach(p=>{ R.auto[p.id] = true; let r = Number(p.amount)||0;
-        for (let i = 0; i < due.length && r > 0.0001; i++){ const ym = due[i]; const room = Math.max(0, feeOf(ym) - (R.paid[ym]||0)); if (room <= 0) continue; const t = Math.min(room, r); add(p, ym, t); r -= t; }
-        if (r > 0.0001) R.left[p.id] = r; });
-    }
-    return R;
-  };
-  /* 3) Dettes mois par mois : montant dû = mensualité du mois. */
-  const _led = studentDebtLedger;
-  studentDebtLedger = function(studentId){
-    const rows = _led.apply(this, arguments);
-    if (!agxFeeMinOn()) return rows;
-    const s = (DB.students||[]).find(x=>x.id===studentId);
-    if (!s || paymentStatusOf(s) !== 'payant') return rows;
-    const fin = payModeCfg().mode === 'fin', t = todayStr();
-    return rows.map(m=>{
-      if (m.status === 'inactif') return m;
-      const f = agxFeeAt(s, m.ym); if (f === m.due) return m;
-      const paid = Number(m.paid)||0;
-      let balance = Math.max(0, f - paid), status = f <= 0 ? 'n/a' : (paid >= f ? 'payé' : (paid > 0 ? 'partiel' : 'impayé'));
-      let cur = m.ym === nTodayYM(); try { const p = oPeriod(s, m.ym); cur = p.from <= t && t <= p.to; } catch(e){}
-      if (fin && cur && balance > 0){ balance = 0; status = 'en cours'; }
-      return Object.assign({}, m, { due: f, balance, status });
-    });
-  };
-  /* 4) Affichages qui lisent directement la mensualité : montant du mois concerné. */
-  const _wq = waBuildReminderQueue;
-  waBuildReminderQueue = function(ref){ const self = this, args = arguments; let tg = nTodayYM(); try { tg = waReminderTarget(ref || new Date()); } catch(e){} return agxWithFees(tg, ()=>_wq.apply(self, args)); };
-  const _rcl = renderCartesList;
-  renderCartesList = function(){ const self = this, args = arguments; return agxWithFees(ymOf(CARTE.year, 1), ()=>_rcl.apply(self, args)); };
-  const _oce = openCarteEleve;
-  openCarteEleve = function(){ const self = this, args = arguments; return agxWithFees(ymOf(CARTE.year, 1), ()=>_oce.apply(self, args)); };
-  const _osl = openStudentLedger;
-  openStudentLedger = function(){ const self = this, args = arguments; return agxWithFees(nTodayYM(), ()=>_osl.apply(self, args)); };
-  const _bdp = bilanDettePage;
-  bilanDettePage = function(){ const self = this, args = arguments; return agxWithFees(nTodayYM(), ()=>_bdp.apply(self, args)); };
-  /* 5) Formulaire de paiement : montant suggéré = somme des mensualités des mois cochés. */
-  const _upmh = updatePayMonthHint, _asa = applySuggestedAmount;
-  updatePayMonthHint = function(){
-    if (!agxFeeMinOn()) return _upmh.apply(this, arguments);
-    const hint = document.getElementById('payMonthHint'); if (!hint) return;
-    const sel = pmsSorted('pay'), sid = (document.getElementById('payStudentId')||{}).value, s = DB.students.find(x=>x.id===sid);
-    const sum = s ? sel.reduce((a,ym)=>a + agxFeeAt(s, ym), 0) : 0;
-    let late = []; if (s && sum > 0){ try { late = studentDebtLedger(s.id).filter(m=>m.balance>0).map(m=>m.ym); } catch(e){} }
-    const miss = late.filter(ym=>sel.indexOf(ym) === -1);
-    hint.innerHTML = esc(sel.length + ' mois sélectionné(s)' + (sum ? ' — montant suggéré : ' + fmtGNF(sum) : '')) +
-      (miss.length ? `<div style="margin-top:4px;color:#b91c1c">Mois en retard : ${esc(late.map(monthYearLabel).join(', '))}
-        <button type="button" class="fb fb-ghost fb-sm" style="margin-left:4px;padding:2px 8px" onclick="payCheckLate()">⤵ Cocher les mois en retard</button></div>` : '');
-  };
-  applySuggestedAmount = function(){
-    if (!agxFeeMinOn()) return _asa.apply(this, arguments);
-    const sel = pmsSorted('pay'), sid = (document.getElementById('payStudentId')||{}).value, s = DB.students.find(x=>x.id===sid);
-    const sum = s ? sel.reduce((a,ym)=>a + agxFeeAt(s, ym), 0) : 0;
-    if (!sel.length || !sum){ toast('Sélectionnez un élève et au moins un mois.'); return; }
-    document.getElementById('payAmount').value = sum; toast('Montant suggéré appliqué : ' + fmtGNF(sum));
-  };
-  /* 6) Montant modifié à la main par le personnel : il prime sur la mensualité minimum. */
-  const _ses = saveEditStudent;
-  saveEditStudent = function(id){
-    const s0 = (DB.students||[]).find(x=>x.id===id), before = s0 ? Number(s0.monthly_fee)||0 : null;
-    const r = _ses.apply(this, arguments);
+  if (window._agyStorageHooked) return; window._agyStorageHooked = true;
+  const SESS = ['agm_wa_prompt_', 'agm_wg_auto_'];
+  function cle(store, k){
     try {
-      const s = (DB.students||[]).find(x=>x.id===id);
-      if (s && before !== null && (Number(s.monthly_fee)||0) !== before && agxFeeMinOn()){
-        const c = Object.assign({}, DB.agxCfg || {}); c.feeOverride = Object.assign({}, c.feeOverride || {});
-        c.feeOverride[id] = { at: Date.now(), fee: Number(s.monthly_fee)||0, by: agxUName(currentUser()) };
-        DB.agxCfg = c; saveDB();
-        logAction('Mensualité modifiée à la main', agxSName(s) + ' : ' + fmtGNF(s.monthly_fee) + ' (prime sur la mensualité minimum)');
+      if (typeof k !== 'string') return k;
+      if (store === window.localStorage && k === DB_KEY) return agyKey(agyActif());
+      if (store === window.sessionStorage){
+        const L = agyActif();
+        if (L !== 'A' && SESS.some(p => k.indexOf(p) === 0)) return k + '__' + L;
       }
     } catch(e){}
+    return k;
+  }
+  Storage.prototype.getItem = function(k){ return _agyLsGet.call(this, cle(this, k)); };
+  Storage.prototype.setItem = function(k, v){ return _agyLsSet.call(this, cle(this, k), v); };
+  Storage.prototype.removeItem = function(k){ return _agyLsDel.call(this, cle(this, k)); };
+})();
+
+/* Redirection Firebase : agm_markaz/<id>/data → agm_markaz/<id>/blocs/<L>/data
+   quand le markaz B ou C est ouvert. window._agmRefBrut = référence non redirigée. */
+(function(){
+  if (!window.rtdb || window.rtdb._agyWrapped) return;
+  const brut = window.rtdb.ref.bind(window.rtdb);
+  window._agmRefBrut = brut;
+  window.rtdb.ref = function(path){
+    try {
+      const L = agyActif();
+      if (L !== 'A' && typeof path === 'string'){
+        const m = path.match(/^\/?agm_markaz\/([^\/]+)\/data(\/.*)?$/);
+        const st = agyState();
+        if (m && (!st.mk || st.mk === m[1])) path = 'agm_markaz/' + m[1] + '/blocs/' + L + '/data' + (m[2] || '');
+      }
+    } catch(e){}
+    return brut(path);
+  };
+  window.rtdb._agyWrapped = true;
+})();
+function agyRef(path){ return window._agmRefBrut ? window._agmRefBrut(path) : (window.rtdb ? window.rtdb.ref(path) : null); }
+/** Lecture bornée dans le temps : ne bloque jamais l'écran. */
+function agyLire(path, ms){
+  return new Promise(function(res){
+    let r = null; try { r = cloudAvailable() ? agyRef(path) : null; } catch(e){ r = null; }
+    if (!r){ res({ ok:false, val:null }); return; }
+    let fini = false;
+    const t = setTimeout(function(){ if (!fini){ fini = true; res({ ok:false, val:null, timeout:true }); } }, ms || 8000);
+    try {
+      r.once('value').then(function(s){ if (!fini){ fini = true; clearTimeout(t); res({ ok:true, val:s.val() }); } },
+                           function(err){ if (!fini){ fini = true; clearTimeout(t); res({ ok:false, val:null, err:err }); } });
+    } catch(e){ if (!fini){ fini = true; clearTimeout(t); res({ ok:false, val:null, err:e }); } }
+  });
+}
+function agyEcrire(path, val, ms){
+  return new Promise(function(res){
+    let r = null; try { r = cloudAvailable() ? agyRef(path) : null; } catch(e){ r = null; }
+    if (!r){ res({ ok:false, err:{ message:'hors ligne' } }); return; }
+    let fini = false;
+    const t = setTimeout(function(){ if (!fini){ fini = true; res({ ok:false, timeout:true, err:{ message:'délai dépassé' } }); } }, ms || 15000);
+    try {
+      r.set(val).then(function(){ if (!fini){ fini = true; clearTimeout(t); res({ ok:true }); } },
+                      function(err){ if (!fini){ fini = true; clearTimeout(t); res({ ok:false, err:err }); } });
+    } catch(e){ if (!fini){ fini = true; clearTimeout(t); res({ ok:false, err:e }); } }
+  });
+}
+/** Base d'un markaz remise en forme (mêmes garanties que loadDB). Les listes
+    revenues de Firebase sous forme d'objet sont converties, jamais vidées. */
+function agyNormaliser(d){
+  if (!d || typeof d !== 'object') return null;
+  ['users','teachers','students','juz','progressions','evaluations','transactions','payments','purchases','salaries','consumables','stockMovements','archives']
+    .forEach(k => { if (!Array.isArray(d[k])) d[k] = agyArr(d[k]); });
+  if (!d.juz.length) d.juz = JUZ_NAMES.map((n,i)=>({ number:i+1, name_fr:n }));
+  if (typeof d.matriculeSeq !== 'number') d.matriculeSeq = 0;
+  if (typeof d.receiptSeq !== 'number') d.receiptSeq = 0;
+  delete d._meta;
+  return d;
+}
+
+/* Enveloppes : chargement, sauvegarde, démarrage du cloud, changements de markaz. */
+(function(){
+  if (window._agyCoreHooked) return; window._agyCoreHooked = true;
+
+  /* Pendant un calcul sur un AUTRE markaz (Direction), rien ne doit être enregistré. */
+  const _sd = saveDB;
+  saveDB = function(){ if (window._agySwap) return; return _sd.apply(this, arguments); };
+
+  const _ld = loadDB;
+  let premier = true;
+  loadDB = function(){
+    const L = agyActif();
+    if (premier && L !== 'A' && !agyRawGet(agyKey(L))){
+      // Copie du markaz B/C absente de l'appareil : on rouvre le markaz principal.
+      const st = agyState(); st.actif = 'A'; agySaveState(st);
+    }
+    premier = false;
+    const r = _ld.apply(this, arguments);
+    try {
+      if (agyActif() !== 'A' && DB && !DB.markazInfo){ const st = agyState(); if (st.info) DB.markazInfo = st.info; }
+    } catch(e){}
     return r;
   };
-  const hint = (inputId, cat) => {
+
+  /* Modifications d'un markaz restées sur l'appareil (réseau coupé au moment de
+     changer de markaz) : elles repartent vers le serveur dès sa réouverture. */
+  const _cs = cloudStart;
+  cloudStart = function(){
+    try { const st = agyState(), L = agyActif(); if (st.dirty && st.dirty[L]) CLOUD.lastLocalEditAt = CLOUD.lastLocalEditAt || Date.now(); } catch(e){}
+    return _cs.apply(this, arguments);
+  };
+  setInterval(function(){
     try {
-      if (!agxFeeMinOn()) return; const el = document.getElementById(inputId); if (!el || document.getElementById(inputId+'AgxHint')) return;
-      const r = agxFeeRuleFor(nTodayYM()) || agxFeeRuleFor(ymOf(new Date().getFullYear()+1, 1)); if (!r) return;
-      const d = document.createElement('div'); d.id = inputId + 'AgxHint'; d.style.cssText = 'font-size:11px;color:var(--muted);margin-top:4px';
-      d.innerHTML = `Mensualité minimum ${esc(r.year)} : internat <b>${fmtGNF(r.internat)}</b> · externat <b>${fmtGNF(r.externat)}</b>. Un montant inférieur est ajusté automatiquement, sauf si vous le modifiez ici.`;
-      el.parentNode.appendChild(d);
+      const st = agyState(), L = agyActif();
+      if (st.dirty && st.dirty[L] && CLOUD.status === 'live' && !CLOUD.hasPendingWrite && CLOUD.lastLocalEditAt === 0){
+        delete st.dirty[L]; agySaveState(st);
+      }
     } catch(e){}
+  }, 2500);
+
+  /* Créer / rejoindre un autre markaz sur cet appareil : on repart du markaz principal. */
+  function reinitialiser(){
+    AGY_LETTRES.slice(1).forEach(L => agyRawDel(agyKey(L)));
+    agyRawDel(AGY_STATE_KEY);
+  }
+  const _dcm = doCreateMarkaz;
+  doCreateMarkaz = function(){
+    const db0 = DB;
+    window._agyForceA = true;
+    try { return _dcm.apply(this, arguments); }
+    finally { window._agyForceA = false; if (DB !== db0) reinitialiser(); }
+  };
+  const _djm = doJoinMarkaz;
+  doJoinMarkaz = async function(){
+    const db0 = DB, mk0 = agyMk();
+    window._agyForceA = true;
+    try { return await _djm.apply(this, arguments); }
+    finally {
+      window._agyForceA = false;
+      if (DB !== db0){
+        const mk1 = DB && DB.markazInfo && DB.markazInfo.markazId;
+        if (mk1 !== mk0) reinitialiser();
+        else { const st = agyState(); st.actif = 'A'; agySaveState(st); }   // la base chargée est celle du markaz principal
+      }
+    }
+  };
+  const _swm = switchToOtherMarkaz;
+  switchToOtherMarkaz = function(){
+    window._agyForceA = true;
+    try { return _swm.apply(this, arguments); }
+    finally {
+      window._agyForceA = false;
+      if (DB && (!DB.users || !DB.users.length) && !DB.markazInfo) reinitialiser();
+    }
+  };
+})();
+
+/* ---------------------------------------------------------------------
+   1) ÉLÈVE — FILIATION (PÈRE, MÈRE ET LEURS TÉLÉPHONES)
+   ------------------------------------------------------------------- */
+const AGY_FIL = ['father_name','father_phone','mother_name','mother_phone'];
+function agyFilHtml(prefix, s){
+  s = s || {};
+  return `<div id="${prefix}FilBox" style="background:rgba(212,160,60,.05);border:1px solid rgba(212,160,60,.2);border-radius:11px;padding:12px 13px;margin-bottom:12px">
+    <div class="fl" style="font-weight:700;margin-bottom:8px">👪 Filiation de l'élève</div>
+    <div class="fg2">
+      <div class="fg"><label class="fl">Nom complet du père</label><input class="fi" id="${prefix}FatherName" value="${esc(s.father_name||'')}" placeholder="Prénom et nom du père" autocomplete="off"></div>
+      <div class="fg"><label class="fl">Téléphone du père</label><input class="fi" id="${prefix}FatherPhone" type="tel" inputmode="tel" value="${esc(s.father_phone||'')}" placeholder="+224…" autocomplete="off"></div>
+    </div>
+    <div class="fg2">
+      <div class="fg" style="margin-bottom:0"><label class="fl">Nom complet de la mère</label><input class="fi" id="${prefix}MotherName" value="${esc(s.mother_name||'')}" placeholder="Prénom et nom de la mère" autocomplete="off"></div>
+      <div class="fg" style="margin-bottom:0"><label class="fl">Téléphone de la mère</label><input class="fi" id="${prefix}MotherPhone" type="tel" inputmode="tel" value="${esc(s.mother_phone||'')}" placeholder="+224…" autocomplete="off"></div>
+    </div></div>`;
+}
+function agyFilInjecter(prefix, s){
+  if (document.getElementById(prefix + 'FilBox')) return;
+  const g = document.getElementById(prefix === 'st' ? 'stGuardian' : 'edGuardian');
+  const row = g && g.closest('.fg2'); if (!row) return;
+  row.insertAdjacentHTML('afterend', agyFilHtml(prefix, s));
+}
+function agyFilLire(prefix){
+  const v = id => { const el = document.getElementById(prefix + id); return el ? String(el.value||'').trim() : null; };
+  const fn = v('FatherName'); if (fn === null) return null;
+  return { father_name: fn, father_phone: v('FatherPhone')||'', mother_name: v('MotherName')||'', mother_phone: v('MotherPhone')||'' };
+}
+
+/* ---------------------------------------------------------------------
+   2) ÉLÈVE — VISITES MÉDICALES (MALADIES À COCHER)
+   ------------------------------------------------------------------- */
+const AGY_MALADIES = [
+  ['paludisme','Paludisme'], ['typhoide','Fièvre typhoïde'], ['drepanocytose','Drépanocytose'],
+  ['anemie','Anémie'], ['asthme','Asthme'], ['epilepsie','Épilepsie'],
+  ['diabete','Diabète'], ['hepatite','Hépatite'], ['tuberculose','Tuberculose'],
+  ['allergie','Allergies'], ['malnutrition','Malnutrition'], ['parasites','Vers intestinaux'],
+  ['peau','Maladie de peau (gale, teigne…)'], ['orl','Infection ORL / respiratoire'], ['vue','Troubles de la vue'],
+  ['audition',"Troubles de l'audition"], ['coeur','Maladie cardiaque'], ['rougeole','Rougeole'],
+];
+function agyMaladieLabel(k){ const x = AGY_MALADIES.find(m=>m[0]===k); return x ? x[1] : k; }
+function agyFr(d){ try { return typeof oFr === 'function' ? oFr(d) : String(d||''); } catch(e){ return String(d||''); } }
+function agySNom(s){ return s ? ((s.first_name||'')+' '+(s.last_name||'')).trim() : ''; }
+function agyVisitesBrutes(s){ return agyArr(s && s.medical_visits); }
+/** Visites de l'élève, de la plus récente à la plus ancienne. */
+function agyVisites(s){
+  return agyVisitesBrutes(s).slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')) || (b.created_at||0)-(a.created_at||0));
+}
+/** Maladies signalées au moins une fois (libellés), dans l'ordre de la liste. */
+function agyMaladiesConnues(s){
+  const v = agyVisitesBrutes(s), set = {}, out = [];
+  v.forEach(x=>agyArr(x.diseases).forEach(k=>{ set[k] = true; }));
+  AGY_MALADIES.forEach(([k,l])=>{ if (set[k]) out.push(l); });
+  Object.keys(set).forEach(k=>{ if (!AGY_MALADIES.some(m=>m[0]===k)) out.push(k); });
+  v.forEach(x=>{ const o = String(x.other||'').trim(); if (o && out.indexOf(o) < 0) out.push(o); });
+  return out;
+}
+function agyMedFormHtml(prefix, v){
+  v = v || {};
+  const sel = {}; agyArr(v.diseases).forEach(k=>{ sel[k] = true; });
+  const today = todayStr();
+  return `
+    <div class="fg2">
+      <div class="fg"><label class="fl">Date de la visite</label><input class="fi" type="date" id="${prefix}MedDate" value="${esc(v.date || today)}" max="${today}"></div>
+      <div class="fg"><label class="fl">Centre de santé / médecin</label><input class="fi" id="${prefix}MedCenter" value="${esc(v.center||'')}" placeholder="Ex : centre de santé, Dr …" autocomplete="off"></div>
+    </div>
+    <label class="fl">Maladies constatées ou connues — cochez</label>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:4px 0 8px;cursor:pointer;font-weight:700">
+      <input type="checkbox" id="${prefix}MedSain" ${v.healthy?'checked':''} onchange="agyMedSain('${prefix}')"> ✅ Aucune maladie constatée</label>
+    <div id="${prefix}MedList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:2px 12px;margin-bottom:10px">
+      ${AGY_MALADIES.map(([k,l])=>`<label style="display:flex;align-items:flex-start;gap:7px;font-size:12.5px;cursor:pointer;padding:4px 0;line-height:1.3">
+        <input type="checkbox" data-agy-mal="${k}" ${sel[k]?'checked':''} onchange="agyMedCoche('${prefix}')" style="margin-top:2px;flex:0 0 auto"> <span>${esc(l)}</span></label>`).join('')}
+    </div>
+    <div class="fg"><label class="fl">Autre maladie (préciser)</label><input class="fi" id="${prefix}MedOther" value="${esc(v.other||'')}" placeholder="Laisser vide s'il n'y en a pas" autocomplete="off" oninput="agyMedCoche('${prefix}')"></div>
+    <div class="fg"><label class="fl">Observations / traitement / vaccins</label><textarea class="fi" id="${prefix}MedNotes" rows="2" placeholder="Traitement en cours, médicament à éviter, conduite à tenir…">${esc(v.notes||'')}</textarea></div>`;
+}
+function agyMedSain(prefix){
+  const s = document.getElementById(prefix + 'MedSain'); if (!s || !s.checked) return;
+  const l = document.getElementById(prefix + 'MedList');
+  if (l) l.querySelectorAll('input[data-agy-mal]').forEach(x=>{ x.checked = false; });
+  const o = document.getElementById(prefix + 'MedOther'); if (o) o.value = '';
+}
+function agyMedCoche(prefix){
+  const l = document.getElementById(prefix + 'MedList');
+  const o = document.getElementById(prefix + 'MedOther');
+  const any = (l && l.querySelector('input[data-agy-mal]:checked')) || (o && String(o.value||'').trim());
+  const s = document.getElementById(prefix + 'MedSain'); if (s && any) s.checked = false;
+}
+/** Lecture du formulaire médical. null = formulaire absent · {vide:true} = rien de saisi. */
+function agyMedLire(prefix){
+  const el = id => document.getElementById(prefix + id);
+  if (!el('MedList')) return null;
+  const diseases = Array.from(el('MedList').querySelectorAll('input[data-agy-mal]:checked')).map(x=>x.getAttribute('data-agy-mal'));
+  const other = String(el('MedOther').value||'').trim(), notes = String(el('MedNotes').value||'').trim();
+  const center = String(el('MedCenter').value||'').trim(), date = String(el('MedDate').value||'').trim() || todayStr();
+  const sain = !!(el('MedSain') && el('MedSain').checked);
+  if (!diseases.length && !sain && !other && !notes && !center) return { vide:true };
+  return { date, center, diseases, other, notes, healthy: sain && !diseases.length && !other };
+}
+function agyQui(){ const u = currentUser(); return u ? ((u.first_name||'')+' '+(u.last_name||'')).trim() : ''; }
+function agyMedNouvelle(m){
+  const v = { id: uid('mv'), date: m.date, center: m.center, diseases: m.diseases, other: m.other, notes: m.notes, healthy: !!m.healthy,
+              created_at: Date.now(), by: agyQui() };
+  if (!v.diseases.length) delete v.diseases;
+  ['center','other','notes'].forEach(k=>{ if (!v[k]) delete v[k]; });
+  return v;
+}
+function agyMedFormBloc(prefix){
+  return `<div id="${prefix}MedBox" style="background:rgba(34,197,94,.05);border:1px solid rgba(34,197,94,.25);border-radius:11px;padding:12px 13px;margin-bottom:12px">
+    <div class="fl" style="font-weight:700;margin-bottom:4px">🩺 Visite médicale de l'enfant</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">Cochez les maladies constatées lors de la visite (ou « aucune maladie »). Les visites suivantes s'ajoutent depuis le dossier médical de l'élève.</div>
+    ${agyMedFormHtml(prefix, null)}</div>`;
+}
+
+/** Résumé médical (fiche « Voir » de l'élève). */
+function agyMedResumeHtml(s){
+  const v = agyVisites(s), last = v[0], known = agyMaladiesConnues(s);
+  return `<div style="border:1px solid var(--line);border-left:4px solid ${known.length?'#f59e0b':'#16a34a'};border-radius:12px;padding:11px 13px;margin-bottom:16px;background:var(--panel)">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+      <b>🩺 Dossier médical</b>
+      <button class="fb fb-ghost fb-sm" onclick="agyMedOuvrir('${s.id}')">Ouvrir le dossier</button></div>
+    <div style="font-size:12.5px;margin-top:6px">${v.length ? `${v.length} visite(s) — dernière le <b>${esc(agyFr(last.date))}</b>${last.center?' · '+esc(last.center):''}` : 'Aucune visite médicale enregistrée.'}</div>
+    ${known.length ? `<div style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap">${known.map(k=>`<span class="badge badge-amber">${esc(k)}</span>`).join('')}</div>`
+      : (last && last.healthy ? '<div style="margin-top:7px"><span class="badge badge-green">✅ Aucune maladie constatée</span></div>' : '')}
+  </div>`;
+}
+/** Pastille sous le nom de l'élève (liste) : accessible sur téléphone. */
+function agyMedChip(s){
+  const v = agyVisitesBrutes(s), k = agyMaladiesConnues(s);
+  const st = k.length ? 'background:rgba(180,83,9,.10);color:#b45309;border:1px solid rgba(180,83,9,.35)' : '';
+  const lbl = k.length ? '🩺 ' + k.length + ' maladie' + (k.length>1?'s':'') : (v.length ? '🩺 Médical ✓' : '🩺 Médical');
+  return `<div style="margin-top:4px"><button class="fb fb-ghost fb-sm" style="padding:3px 9px;font-size:11px;${st}" onclick="event.stopPropagation();agyMedOuvrir('${s.id}')" title="Dossier médical">${lbl}</button></div>`;
+}
+function agyMedCarte(s, x, canEdit){
+  const d = agyArr(x.diseases).map(agyMaladieLabel);
+  if (x.other) d.push(x.other);
+  return `<div style="border:1px solid var(--line);border-left:4px solid ${d.length?'#f59e0b':'#16a34a'};border-radius:11px;padding:10px 12px;margin-bottom:8px;background:var(--panel);font-size:12.5px">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>📅 ${esc(agyFr(x.date))}</b><span style="color:var(--muted);font-size:11.5px">${esc(x.center||'')}</span></div>
+    <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${d.length ? d.map(k=>`<span class="badge badge-amber">${esc(k)}</span>`).join('') : '<span class="badge badge-green">✅ Aucune maladie constatée</span>'}</div>
+    ${x.notes?`<div style="margin-top:6px;white-space:pre-wrap">${esc(x.notes)}</div>`:''}
+    <div style="color:var(--muted);font-size:11px;margin-top:5px">${x.by?'Saisi par '+esc(x.by):''}${x.edited_at?' · modifié le '+esc(new Date(x.edited_at).toLocaleDateString('fr-FR')):''}</div>
+    ${canEdit?`<div style="display:flex;gap:6px;margin-top:8px">
+      <button class="fb fb-ghost fb-sm" style="flex:1" onclick="agyMedOuvrir('${s.id}','${x.id}')">✏️ Modifier</button>
+      <button class="fb fb-danger fb-sm" style="flex:1" onclick="agyMedSupprimer('${s.id}','${x.id}')">🗑️ Supprimer</button></div>`:''}
+  </div>`;
+}
+/** Dossier médical d'un élève. mode : undefined (liste) · 'new' (nouvelle visite) · id d'une visite (modification). */
+function agyMedOuvrir(id, mode){
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  const v = agyVisites(s), canEdit = stCanStatus();
+  const ed = (mode && mode !== 'new') ? v.find(x=>x.id===mode) : null;
+  if (ed && !canEdit){ toast('⛔ Modification réservée au fondateur / administrateur.'); return; }
+  const form = mode === 'new' || !!ed;
+  const known = agyMaladiesConnues(s);
+  openModal(`
+    <h3 style="margin:0 0 4px">🩺 Dossier médical — ${esc(agySNom(s))}</h3>
+    <p style="color:var(--muted);font-size:12.5px;margin:0 0 12px">Matricule ${esc(s.matricule||'')}${s.birth_date?' · né(e) le '+esc(agyFr(s.birth_date)):''} · ${s.category==='internat'?'Internat':'Externat'}</p>
+    ${known.length?`<div style="border:1px solid rgba(245,158,11,.45);border-radius:11px;padding:10px 12px;margin-bottom:12px;background:var(--panel)">
+      <div class="fl" style="margin-bottom:6px">Maladies signalées</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap">${known.map(k=>`<span class="badge badge-amber">${esc(k)}</span>`).join('')}</div></div>`:''}
+    ${form ? `<div style="border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:12px;padding:12px 13px;margin-bottom:12px;background:var(--panel)">
+        <b>${ed ? '✏️ Modifier la visite' : '➕ Nouvelle visite médicale'}</b><div style="height:10px"></div>
+        ${agyMedFormHtml('mv', ed)}
+        <div style="display:flex;gap:8px">
+          <button class="fb fb-gold" style="flex:1" onclick="agyMedEnregistrer('${s.id}','${ed?ed.id:''}')">💾 Enregistrer la visite</button>
+          <button class="fb fb-ghost" onclick="agyMedOuvrir('${s.id}')">Annuler</button></div></div>`
+      : `<button class="fb fb-gold" style="width:100%;margin-bottom:12px" onclick="agyMedOuvrir('${s.id}','new')">➕ Nouvelle visite médicale</button>`}
+    ${v.length ? `<div class="fl" style="margin:4px 0 8px">Visites (${v.length})</div>` + v.map(x=>agyMedCarte(s, x, canEdit)).join('')
+      : `<p style="color:var(--muted);font-size:13px">Aucune visite enregistrée pour l'instant.</p>`}
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="fb fb-ghost" style="flex:1" onclick="closeModal()">Fermer</button>
+      ${v.length?`<button class="fb fb-ghost" onclick="agyMedImprimer('${s.id}')">🖨️ Imprimer</button>`:''}
+    </div>`);
+}
+function agyMedEnregistrer(id, vid){
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  const m = agyMedLire('mv');
+  if (!m || m.vide){ toast('Cochez au moins une maladie (ou « aucune maladie ») ou remplissez un champ.'); return; }
+  if (m.date > todayStr()){ toast('La date de la visite ne peut pas être dans le futur.'); return; }
+  const list = agyVisitesBrutes(s);
+  if (vid){
+    if (!stCanStatus()){ toast('⛔ Non autorisé.'); return; }
+    const x = list.find(v=>v.id===vid); if (!x){ toast('Visite introuvable.'); return; }
+    x.date = m.date; x.healthy = !!m.healthy;
+    if (m.diseases.length) x.diseases = m.diseases; else delete x.diseases;
+    ['center','other','notes'].forEach(k=>{ if (m[k]) x[k] = m[k]; else delete x[k]; });
+    x.edited_at = Date.now(); x.edited_by = agyQui();
+  } else list.push(agyMedNouvelle(m));
+  s.medical_visits = list;
+  saveDB();
+  try { logAction(vid ? 'Visite médicale modifiée' : 'Visite médicale', agySNom(s) + ' (' + (s.matricule||'') + ') — ' + agyFr(m.date)); } catch(e){}
+  toast('🩺 Visite enregistrée.');
+  agyMedOuvrir(id);
+  try { if (currentPage === 'students') renderStudentsTable(); } catch(e){}
+}
+function agyMedSupprimer(id, vid){
+  if (!stCanStatus()){ toast('⛔ Non autorisé.'); return; }
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  const list = agyVisitesBrutes(s); const i = list.findIndex(v=>v.id===vid); if (i < 0) return;
+  if (!confirm('Supprimer la visite médicale du ' + agyFr(list[i].date) + ' ?')) return;
+  const x = list.splice(i, 1)[0];
+  s.medical_visits = list;
+  saveDB();
+  try { logAction('Visite médicale supprimée', agySNom(s) + ' (' + (s.matricule||'') + ') — ' + agyFr(x.date)); } catch(e){}
+  toast('Visite supprimée.');
+  agyMedOuvrir(id);
+  try { if (currentPage === 'students') renderStudentsTable(); } catch(e){}
+}
+function agyMedImprimer(id){
+  const s = (DB.students||[]).find(x=>x.id===id); if (!s) return;
+  const v = agyVisites(s), known = agyMaladiesConnues(s);
+  const t = p => p ? ' — ' + esc(p) : '';
+  const body = `<div class="sec">Identité de l'élève</div>
+    ${a4Table(['Rubrique','Information'], [
+      ['Élève', '<b>' + esc(agySNom(s)) + '</b>'], ['Matricule', esc(s.matricule||'—')],
+      ['Date de naissance', esc(s.birth_date ? agyFr(s.birth_date) : '—')], ['Catégorie', s.category==='internat'?'Internat':'Externat'],
+      ['Père', esc(s.father_name||'—') + t(s.father_phone)], ['Mère', esc(s.mother_name||'—') + t(s.mother_phone)],
+      ['Tuteur', esc(s.guardian_name||'—') + t(s.guardian_phone)]])}
+    <div class="sec">Maladies signalées</div>
+    <p style="font-size:11.5px">${known.length ? known.map(esc).join(' · ') : 'Aucune maladie signalée.'}</p>
+    <div class="sec">Visites médicales (${v.length})</div>
+    ${a4Table(['Date','Centre / médecin','Maladies constatées','Observations'], v.map(x=>{
+      const d = agyArr(x.diseases).map(agyMaladieLabel); if (x.other) d.push(x.other);
+      return [esc(agyFr(x.date)), esc(x.center||'—'), d.length ? esc(d.join(', ')) : 'Aucune maladie constatée', esc(x.notes||'')];
+    }))}`;
+  printA4('Dossier médical', body, { subtitle: agySNom(s) + ' — ' + (s.matricule||''), sgLeft:"Le médecin / l'infirmier", sgRight:'Pour le markaz' });
+}
+
+/* Branchements sur les formulaires et la fiche de l'élève. */
+(function(){
+  if (window._agyStudentHooked) return; window._agyStudentHooked = true;
+  const _osf = openStudentForm;
+  openStudentForm = function(){
+    const r = _osf.apply(this, arguments);
+    try {
+      agyFilInjecter('st', null);
+      // « Versets par jour » retiré de l'inscription (le rythme se règle dans Planning).
+      const vpd = document.getElementById('stVpd');
+      if (vpd){ const fg = vpd.closest('.fg'), row = fg && fg.parentNode; if (fg) fg.remove(); if (row && row.classList && row.classList.contains('fg2')) row.style.gridTemplateColumns = '1fr'; }
+      // Visite médicale : avant la photo de l'élève.
+      if (!document.getElementById('stMedBox')){
+        const ph = document.getElementById('stPhotoFile'), fg = ph && ph.closest('.fg');
+        if (fg) fg.insertAdjacentHTML('beforebegin', agyMedFormBloc('st'));
+      }
+    } catch(e){ console.warn('AGM-Y formulaire élève', e); }
+    return r;
+  };
+  const _ss = saveStudent;
+  saveStudent = function(){
+    const fil = agyFilLire('st'), med = agyMedLire('st');
+    if (med && !med.vide && med.date > todayStr()){ toast('La date de la visite médicale ne peut pas être dans le futur.'); return; }
+    const n0 = DB.students.length;
+    const r = _ss.apply(this, arguments);
+    try {
+      if (DB.students.length > n0){
+        const s = DB.students[DB.students.length-1];
+        let ch = false;
+        if (fil) AGY_FIL.forEach(k=>{ if (fil[k]){ s[k] = fil[k]; ch = true; } });
+        if (med && !med.vide){ s.medical_visits = [agyMedNouvelle(med)]; ch = true; }
+        if (ch){ saveDB(); if (currentPage === 'students') renderStudentsTable(); }
+      }
+    } catch(e){ console.warn('AGM-Y inscription', e); }
+    return r;
   };
   const _oes = openEditStudent;
-  openEditStudent = function(){ const r = _oes.apply(this, arguments); hint('edMonthly'); return r; };
-  const _osf = openStudentForm;
-  openStudentForm = function(){ const r = _osf.apply(this, arguments); hint('stMonthly'); return r; };
-})();
-
-/* ---- Cartes de paiement d'une nouvelle année : vierges, ou avec le récapitulatif de l'année précédente ---- */
-let AGX_CARTE_PENDING = null, AGX_CARTE_BYPASS = false, AGX_CARTE_CTX = null;
-function agxIsNewYear(Y){ const d = new Date(), y = d.getFullYear(); return Y > y || (Y === y && d.getMonth() < 2); }
-(function(){
-  if (window._agxCartesNYHooked) return; window._agxCartesNYHooked = true;
-  const _pc = printCartes;
-  printCartes = function(ids){
-    const self = this;
-    if (!AGX_CARTE_BYPASS && Array.isArray(ids) && ids.length && agxIsNewYear(CARTE.year)){ AGX_CARTE_PENDING = ids.slice(); agxCartesChoice(); return; }
-    return agxWithFees(ymOf(CARTE.year, 1), ()=>_pc.call(self, ids));
+  openEditStudent = function(id){
+    const r = _oes.apply(this, arguments);
+    try { const s = DB.students.find(x=>x.id===id); if (s) agyFilInjecter('ed', s); } catch(e){}
+    return r;
   };
-  const _rcp = renderCartesPaiement;
-  renderCartesPaiement = function(){
-    const r = _rcp.apply(this, arguments);
+  const _ses = saveEditStudent;
+  saveEditStudent = function(id){
+    const fil = agyFilLire('ed');
+    const s0 = DB.students.find(x=>x.id===id), before = s0 ? s0.edited_at : null;
+    const r = _ses.apply(this, arguments);
     try {
-      const acts = document.querySelector('#pageContent .page-head > div:last-child');
-      if (acts) acts.insertAdjacentHTML('beforeend', ` <button class="fb fb-ghost" onclick="agxCartesNewYearSel()">🆕 Cartes nouvelle année</button>`);
-      const F = agxFeeMin(), r1 = agxFeeMinOn() ? agxFeeRuleFor(ymOf(CARTE.year, 12)) : null;
-      const sb = document.querySelector('#pageContent .search-bar');
-      if (sb && (r1 || agxYearReset())) sb.insertAdjacentHTML('beforebegin', `<div style="font-size:12px;border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:10px;padding:8px 11px;margin-bottom:10px;background:var(--panel)">
-        ${r1?`💰 Mensualité minimum ${esc(r1.year)} : internat <b>${fmtGNF(r1.internat)}</b> · externat <b>${fmtGNF(r1.externat)}</b> (montants supérieurs inchangés)`:''}
-        ${agxYearReset()?`${r1?'<br>':''}🗓️ Nouvelle année : les dettes des années précédentes ne sont pas reportées sur les cartes ${CARTE.year}.`:''}</div>`);
+      const s = DB.students.find(x=>x.id===id);
+      if (s && fil && s.edited_at !== before){
+        let ch = false;
+        AGY_FIL.forEach(k=>{ const v = fil[k]||''; if ((s[k]||'') !== v){ if (v) s[k] = v; else delete s[k]; ch = true; } });
+        if (ch) saveDB();
+      }
+    } catch(e){ console.warn('AGM-Y modification élève', e); }
+    return r;
+  };
+  const _vs = viewStudent;
+  viewStudent = function(id){
+    const r = _vs.apply(this, arguments);
+    try {
+      const s = DB.students.find(x=>x.id===id), body = document.getElementById('modalBody');
+      if (s && body){
+        const grid = body.querySelector('.fg2');
+        const tel = p => p ? ` · <a href="tel:${esc(String(p).replace(/[^0-9+]/g,''))}" style="color:inherit">${esc(p)}</a>` : '';
+        if (grid) grid.insertAdjacentHTML('beforeend',
+          `<div><div class="fl">Père</div>${esc(s.father_name||'—')}${tel(s.father_phone)}</div>
+           <div><div class="fl">Mère</div>${esc(s.mother_name||'—')}${tel(s.mother_phone)}</div>`);
+        const jg = body.querySelector('.juz-grid'), lab = jg && jg.previousElementSibling;
+        if (lab) lab.insertAdjacentHTML('beforebegin', agyMedResumeHtml(s)); else body.insertAdjacentHTML('beforeend', agyMedResumeHtml(s));
+      }
+    } catch(e){ console.warn('AGM-Y fiche élève', e); }
+    return r;
+  };
+  const _rsh = stRowStatusHtml;
+  stRowStatusHtml = function(s){
+    let h = ''; try { h = _rsh.apply(this, arguments) || ''; } catch(e){}
+    try { h += agyMedChip(s); } catch(e){}
+    return h;
+  };
+})();
+/* ---------------------------------------------------------------------
+   3) LECTURE DES MARKAZ (A, B, C) — copie de l'appareil ou version en ligne
+   ------------------------------------------------------------------- */
+async function agyChargerMeta(){
+  const mk = agyMk(); if (!mk) return agyMeta();
+  const r = await agyLire('agm_markaz/' + mk + '/blocs/_meta', 6000);
+  if (r.ok){
+    const st = agyState(); st.mk = mk; st.meta = {};
+    const v = r.val || {};
+    AGY_LETTRES.slice(1).forEach(L => { if (v[L]) st.meta[L] = v[L]; });
+    agySaveState(st);
+  }
+  return agyMeta();
+}
+/** Base complète d'un markaz. Le markaz ouvert est lu en mémoire ; les autres
+    en ligne (la copie de l'appareil est rafraîchie sans jamais perdre ce qui
+    n'existe que sur l'appareil : pointage biométrique, modifications non envoyées). */
+async function agyLireBloc(L){
+  if (L === agyActif()) return { L, data: DB, frais: true, actif: true };
+  const loc = agyLocal(L);
+  const r = await agyLire(agyChemin(L), 9000);
+  if (r.ok && r.val && typeof r.val === 'object'){
+    const d = agyNormaliser(r.val);
+    const st = agyState();
+    if (!(st.dirty && st.dirty[L])){
+      d.studentAuth = (loc && loc.studentAuth) || {};
+      d.markazInfo = (loc && loc.markazInfo) || (DB && DB.markazInfo) || null;
+      agyRawSet(agyKey(L), JSON.stringify(d));
+      agyRetenirNom(L, d.centerName);
+      return { L, data: d, frais: true };
+    }
+  }
+  if (loc){ agyRetenirNom(L, loc.centerName); return { L, data: agyNormaliser(loc), frais: false }; }
+  return { L, data: null, frais: false };
+}
+/** Comptes d'un markaz seulement (léger) — pour savoir qui peut y entrer. */
+async function agyLireComptes(L){
+  if (L === agyActif()) return { L, users: DB.users || [], nom: DB.centerName };
+  const r = await agyLire(agyChemin(L) + '/users', 6000);
+  const loc = (!r.ok) ? agyLocal(L) : null;
+  return { L, users: r.ok ? agyArr(r.val) : (loc ? agyArr(loc.users) : []), nom: agyNom(L, loc) };
+}
+let AGY_CACHE = null;   // { at, res:[{L,data,frais}] } — évite de relire à chaque écran
+async function agyLireTous(force){
+  if (!force && AGY_CACHE && Date.now() - AGY_CACHE.at < 60000){
+    // le markaz ouvert est toujours lu en mémoire (chiffres à jour)
+    return AGY_CACHE.res.map(x => x.L === agyActif() ? { L:x.L, data:DB, frais:true, actif:true } : x)
+      .filter(x => agyBlocsConnus().indexOf(x.L) >= 0);
+  }
+  await agyChargerMeta();
+  const res = await Promise.all(agyBlocsConnus().map(L => agyLireBloc(L)));
+  AGY_CACHE = { at: Date.now(), res };
+  return res;
+}
+
+/** Chiffres d'un markaz pour un mois donné — mêmes calculs que le tableau de bord
+    et l'onglet des dettes. Pour un autre markaz, le calcul se fait sur une copie,
+    et toute sauvegarde est suspendue le temps du calcul. */
+function agyChiffres(data, y, m){
+  if (!data) return null;
+  const live = (data === DB), save = DB;
+  let out = null;
+  if (!live){ window._agySwap = true; DB = JSON.parse(JSON.stringify(data)); }
+  try {
+    try { ensureExt(); } catch(e){}
+    const actifs = (DB.students||[]).filter(s=>s && s.status==='actif');
+    const tx = (DB.transactions||[]).filter(t=>{ if (!t) return false; const d = new Date(t.date); return d.getFullYear()===y && d.getMonth()+1===m; });
+    const recettes = tx.filter(t=>t.type==='income').reduce((a,b)=>a+(Number(b.amount)||0),0);
+    const depenses = tx.filter(t=>t.type==='expense').reduce((a,b)=>a+(Number(b.amount)||0),0);
+    let impayes = 0; try { impayes = detteData().reduce((a,r)=>a+(Number(r.globalDue)||0),0); } catch(e){}
+    out = { eleves: actifs.length,
+            internat: actifs.filter(s=>s.category==='internat').length,
+            externat: actifs.filter(s=>s.category!=='internat').length,
+            enseignants: (DB.teachers||[]).length,
+            recettes, depenses, solde: recettes - depenses, impayes,
+            attente: (DB.payments||[]).filter(p=>p && p.status==='pending').length,
+            hafiz: actifs.filter(s=>s.hafiz).length };
+  } catch(e){ console.warn('AGM-Y chiffres', e); }
+  finally { if (!live){ DB = save; window._agySwap = false; } }
+  return out;
+}
+/** Responsables d'un markaz : ses administrateurs actifs, sinon le fondateur. */
+function agyResponsables(users){
+  const l = agyArr(users).filter(u=>u && u.is_active !== false);
+  const adm = l.filter(u=>u.role==='admin').map(u=>((u.first_name||'')+' '+(u.last_name||'')).trim()).filter(Boolean);
+  if (adm.length) return adm.join(', ');
+  const f = l.find(u=>u.role==='fondateur');
+  return f ? ((f.first_name||'')+' '+(f.last_name||'')).trim() : '';
+}
+
+/* ---------------------------------------------------------------------
+   4) CHANGER DE MARKAZ
+   ------------------------------------------------------------------- */
+let AGY_BUSY = false;
+function agyAttente(msg){
+  let b = document.getElementById('agyBusy');
+  if (!msg){ if (b) b.remove(); return; }
+  if (!b){ b = document.createElement('div'); b.id = 'agyBusy'; document.body.appendChild(b); }
+  b.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(6,36,13,.55);display:flex;align-items:center;justify-content:center;padding:20px';
+  b.innerHTML = `<div style="background:#fff;color:#14261b;border-radius:14px;padding:18px 22px;font-weight:700;font-size:14px;box-shadow:0 12px 30px rgba(0,0,0,.35);max-width:320px;text-align:center">⏳ ${esc(msg)}</div>`;
+}
+function agyAttendreEcriture(ms){
+  return new Promise(function(res){
+    const t0 = Date.now();
+    (function tic(){
+      if (!CLOUD.hasPendingWrite || Date.now() - t0 > ms) return res(!CLOUD.hasPendingWrite);
+      setTimeout(tic, 120);
+    })();
+  });
+}
+/** Ouvre le markaz L pour la personne connectée, sans recharger la page. */
+async function agyOuvrir(L){
+  if (AGY_BUSY) return false;
+  const from = agyActif(), me = currentUser();
+  if (!me){ toast('Session expirée : reconnectez-vous.'); return false; }
+  if (L === from) return true;
+  if (AGY_LETTRES.indexOf(L) < 0 || (L !== 'A' && !agyMeta()[L])){ toast("Ce markaz n'existe pas."); return false; }
+  AGY_BUSY = true;
+  agyAttente('Ouverture de « ' + agyNom(L) + ' »…');
+  try {
+    // 1) Données du markaz visé : version en ligne si elle répond, sinon copie de l'appareil.
+    const lu = await agyLireBloc(L);
+    const cible = lu.data;
+    if (!cible || !Array.isArray(cible.users)){
+      toast("⚠️ Ce markaz n'est pas encore sur cet appareil : connectez-vous à Internet puis réessayez.", 5000); return false;
+    }
+    // 2) Le compte de la personne dans ce markaz.
+    const mail = String(me.email||'').toLowerCase();
+    let compte = null, majComptes = false;
+    if (me.role === 'fondateur'){
+      compte = cible.users.find(u=>u && u.id === me.id) || cible.users.find(u=>u && u.role==='fondateur' && String(u.email||'').toLowerCase() === mail);
+      if (!compte){
+        if (!lu.frais){ toast('⚠️ Première ouverture de ce markaz : une connexion Internet est nécessaire.', 5000); return false; }
+        compte = JSON.parse(JSON.stringify(me)); cible.users.push(compte); majComptes = true;
+      } else if (from === 'A' && lu.frais){
+        // Le compte du fondateur suit celui du markaz principal (nom, e-mail, mot de passe).
+        ['first_name','last_name','email','password_hash'].forEach(k=>{ if (me[k] && compte[k] !== me[k]){ compte[k] = me[k]; majComptes = true; } });
+        if (compte.is_active === false){ compte.is_active = true; majComptes = true; }
+      }
+    } else {
+      compte = cible.users.find(u=>u && u.is_active && String(u.email||'').toLowerCase() === mail);
+      if (!compte){ toast("⛔ Vous n'avez pas de compte actif dans « " + agyNom(L, cible) + ' ». Demandez-en un au fondateur.', 5000); return false; }
+    }
+    // 3) Quitter proprement le markaz ouvert : dernière écriture envoyée, copie locale à jour.
+    try { if (cloudSave.flush) cloudSave.flush(); } catch(e){}
+    await agyAttendreEcriture(3000);
+    const st = agyState(); st.dirty = st.dirty || {}; st.noms = st.noms || {};
+    if (CLOUD.hasPendingWrite || CLOUD.lastLocalEditAt > 0) st.dirty[from] = true;
+    agyRawSet(agyKey(from), JSON.stringify(DB));
+    if (DB.centerName) st.noms[from] = DB.centerName;
+    try { cloudStop(); } catch(e){}
+    // 4) Ouvrir le markaz visé.
+    const info = DB.markazInfo;
+    st.actif = L; st.mk = (info && info.markazId) || st.mk; if (info) st.info = info;
+    if (cible.centerName) st.noms[L] = cible.centerName;
+    agySaveState(st);
+    DB = cible; DB.markazInfo = info;
+    try { ensureExt(); } catch(e){}
+    agyRawSet(agyKey(L), JSON.stringify(DB));
+    CLOUD.hasPendingWrite = false;
+    CLOUD.lastLocalEditAt = st.dirty[L] ? Date.now() : 0;
+    if (majComptes){
+      // Écriture ciblée de la seule liste des comptes du markaz visé.
+      const w = await agyEcrire(agyChemin(L) + '/users', DB.users, 8000);
+      if (!w.ok){ st.dirty[L] = true; agySaveState(st); CLOUD.lastLocalEditAt = Date.now(); }
+    }
+    SESSION = { userId: compte.id }; saveSession();
+    try { studentSearch = ''; teacherFilter = ''; } catch(e){}
+    if (AGY_CACHE) AGY_CACHE.at = 0;
+    enterApp();
+    toast('🕌 ' + (DB.centerName || ('Markaz ' + L)) + ' ouvert');
+    return true;
+  } catch(e){
+    console.warn('AGM-Y ouverture', e); toast('Ouverture impossible : ' + ((e && e.message) || e)); return false;
+  } finally { AGY_BUSY = false; agyAttente(false); }
+}
+
+/* ---------------------------------------------------------------------
+   5) CONNEXION — le compte peut se trouver dans un autre markaz
+   ------------------------------------------------------------------- */
+async function agyChercherCompte(email, hash){
+  if (!DB || !DB.markazInfo || !DB.markazInfo.markazId) return null;
+  try { await waitForCloud(3000); } catch(e){}
+  await agyChargerMeta();
+  const actif = agyActif();
+  const ok = list => agyArr(list).find(u => u && String(u.email||'').toLowerCase() === email && u.password_hash === hash && u.is_active);
+  for (const L of agyBlocsConnus().filter(x => x !== actif)){
+    const loc = agyLocal(L);
+    let u = loc ? ok(loc.users) : null;
+    if (!u && cloudAvailable()){ const r = await agyLire(agyChemin(L) + '/users', 6000); if (r.ok) u = ok(r.val); }
+    if (u){
+      const lu = await agyLireBloc(L);
+      if (lu.data) return { L, data: lu.data, user: ok(lu.data.users) || u };
+    }
+  }
+  return null;
+}
+(function(){
+  if (window._agyLoginHooked) return; window._agyLoginHooked = true;
+  const _dl = doLogin;
+  doLogin = function(){
+    const emEl = document.getElementById('loginEmail'), pwEl = document.getElementById('loginPass');
+    const email = emEl ? emEl.value.trim().toLowerCase() : '', pass = pwEl ? pwEl.value : '';
+    const ici = (DB.users||[]).find(u=>u.email===email);
+    if ((ici && ici.password_hash === hashPass(pass) && ici.is_active) || !email || !pass){
+      const r = _dl.apply(this, arguments); agyApresConnexion(); return r;
+    }
+    const err = document.getElementById('loginErr');
+    if (err){ err.textContent = '🔎 Recherche de votre compte dans les markaz de l’établissement…'; err.style.display = 'block'; }
+    const self = this, args = arguments;
+    agyChercherCompte(email, hashPass(pass)).then(function(f){
+      if (err) err.style.display = 'none';
+      if (!f) return _dl.apply(self, args);   // message d'erreur habituel
+      const st = agyState(); st.noms = st.noms || {};
+      const info = DB.markazInfo;
+      st.actif = f.L; st.mk = info.markazId; st.info = info; if (f.data.centerName) st.noms[f.L] = f.data.centerName;
+      agySaveState(st);
+      DB = f.data; DB.markazInfo = info;
+      try { ensureExt(); } catch(e){}
+      agyRawSet(agyKey(f.L), JSON.stringify(DB));
+      CLOUD.hasPendingWrite = false; CLOUD.lastLocalEditAt = (st.dirty && st.dirty[f.L]) ? Date.now() : 0;
+      SESSION = { userId: f.user.id }; saveSession();
+      if (checkMarkazBlocked()){ showScreen('agm-blocked'); return; }
+      enterApp();
+      toast('🕌 ' + (DB.centerName || '') + ' — bienvenue');
+      agyApresConnexion();
+    }).catch(function(){ if (err) err.style.display = 'none'; _dl.apply(self, args); });
+  };
+  const _ea = enterApp;
+  enterApp = function(){
+    const r = _ea.apply(this, arguments);
+    try { agyBoutonsPortail(); if (DB.centerName) agyRetenirNom(agyActif(), DB.centerName); } catch(e){}
+    return r;
+  };
+  const _ss = showScreen;
+  showScreen = function(id){ if (id !== 'agcm-app') agyFermerTout(); return _ss.apply(this, arguments); };
+  const _nav = navigate;
+  navigate = function(page){
+    const r = _nav.apply(this, arguments);
+    try { if (AGY_RETOUR && page !== AGY_RETOUR) agyRetourChip(null); } catch(e){}
+    return r;
+  };
+  /* Le nom d'un markaz B ou C ne doit jamais remplacer celui de l'établissement
+     dans le registre (info.name, commun aux trois markaz). */
+  const _pmr = pushMarkazToRegistry;
+  pushMarkazToRegistry = function(){ if (window._agyNoPush) return; return _pmr.apply(this, arguments); };
+  const _sci = saveCenterInfo;
+  saveCenterInfo = function(){
+    const L = agyActif();
+    if (L === 'A') return _sci.apply(this, arguments);
+    const nm = DB.markazInfo ? DB.markazInfo.name : null;
+    window._agyNoPush = true;
+    let r;
+    try { r = _sci.apply(this, arguments); }
+    finally {
+      window._agyNoPush = false;
+      if (DB.markazInfo && nm !== null) DB.markazInfo.name = nm;
+      saveDB();
+    }
+    try {
+      agyRetenirNom(L, DB.centerName);
+      const mk = agyMk();
+      if (mk && cloudAvailable() && isAdminOrAbove()) agyEcrire('agm_markaz/' + mk + '/blocs/_meta/' + L + '/nom', DB.centerName, 10000).then(function(w){
+        if (w.ok){ const st = agyState(); if (st.meta && st.meta[L]){ st.meta[L].nom = DB.centerName; agySaveState(st); } }
+      });
     } catch(e){}
     return r;
   };
 })();
-function agxCartesNewYearSel(){
-  const ids = Object.keys(CARTE.sel).filter(k=>CARTE.sel[k] && DB.students.some(s=>s.id===k));
-  if (!ids.length){ toast('Cochez d’abord les élèves (ou « Tout sélectionner », ou « Cocher selon le tuteur »).'); return; }
-  AGX_CARTE_PENDING = ids; agxCartesChoice();
+/** Le portail s'ouvre de lui-même après la connexion du fondateur ou d'un administrateur. */
+function agyApresConnexion(){
+  try {
+    const app = document.getElementById('agcm-app');
+    if (SESSION && currentUser() && app && app.style.display === 'flex' && isAdminOrAbove()) agyPortail();
+  } catch(e){}
 }
-function agxCartesChoice(){
-  const Y = CARTE.year, P = Y - 1, n = (AGX_CARTE_PENDING||[]).length;
-  const btn = (mode, ic, t, d, cls) => `<button class="fb ${cls||'fb-ghost'}" style="width:100%;justify-content:flex-start;text-align:left;margin-bottom:8px;padding:11px 13px" onclick="agxPrintCartesMode('${mode}')">
-    <span style="font-size:20px">${ic}</span><span><b>${t}</b><div style="font-size:11.5px;font-weight:500;opacity:.85">${d}</div></span></button>`;
-  openModal(`<h3 style="margin:0 0 4px">🆕 Cartes de paiement ${Y}</h3>
-    <p style="color:var(--muted);font-size:12.5px;margin:0 0 12px">${n} élève(s). Comment imprimer les cartes de la nouvelle année ?</p>
-    ${btn('blank','📄','Cartes vierges '+Y,'Aucun mois prérempli, aucune dette : cartes neuves pour l’année '+Y+'.','fb-gold')}
-    ${btn('recap','📋','Nouvelles cartes '+Y+' + récapitulatif '+P,'Chaque carte porte le résumé des paiements de '+P+' et '+(agxYearReset()?'indique que le reste de '+P+' est arrêté (remis à zéro).':'le reste dû, reporté sur '+Y+'.'),'fb-green')}
-    ${btn('normal','🖨️','Cartes habituelles','Impression actuelle (mois déjà payés préremplis si l’option est cochée).')}
-    <div style="font-size:11.5px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px">Report des dettes : <b>${agxYearReset()?'remise à zéro à la nouvelle année':'les dettes de '+P+' suivent la carte de '+Y}</b> (réglage du fondateur).</div>
-    <button class="fb fb-ghost" style="width:100%;margin-top:10px" onclick="closeModal()">Annuler</button>`);
+
+/* ---------------------------------------------------------------------
+   6) HABILLAGE COMMUN (portail, Administration, Direction, blocs)
+   ------------------------------------------------------------------- */
+function agyStyle(){
+  if (document.getElementById('agy-style')) return;
+  const st = document.createElement('style'); st.id = 'agy-style';
+  st.textContent = `
+.agy-ov{position:fixed;inset:0;z-index:950;background:var(--w-bg,#eef1ef);overflow-y:auto;-webkit-overflow-scrolling:touch;color:#14261b;font-family:'DM Sans',sans-serif}
+.agy-ov *{box-sizing:border-box}
+.agy-bar{position:sticky;top:0;z-index:3;background:var(--brand-dark,#0a1f14);color:#fff;padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;box-shadow:0 2px 12px rgba(0,0,0,.25)}
+.agy-bar .g{display:flex;align-items:center;gap:10px;min-width:0}
+.agy-bar img{height:40px;width:40px;object-fit:contain;background:#fff;border-radius:9px;padding:3px;flex:0 0 auto}
+.agy-bar .mq{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:58vw}
+.agy-bar .sb{font-size:11.5px;color:var(--gold-light,#f0c975);margin-top:1px}
+.agy-bar .qui{font-size:12px;color:#d7ecdf;font-weight:700;text-transform:uppercase;letter-spacing:.02em}
+.agy-bar .out{background:rgba(239,68,68,.16);border:1px solid rgba(239,68,68,.5);color:#fecaca;border-radius:9px;padding:7px 12px;font-weight:700;font-size:12.5px;cursor:pointer;font-family:inherit}
+.agy-bar .ret{background:#fff;color:var(--brand-dark,#0a1f14);border:none;border-radius:9px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit}
+.agy-wrap{max-width:1060px;margin:0 auto;padding:20px 16px 60px}
+.agy-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.agy-tuile{background:#fff;border:1px solid rgba(15,36,23,.12);border-radius:14px;padding:18px 14px;text-align:center;cursor:pointer;transition:.15s;position:relative;box-shadow:0 1px 3px rgba(15,36,23,.06)}
+.agy-tuile:hover{border-color:var(--brand,#15803d);transform:translateY(-2px);box-shadow:0 8px 20px rgba(15,36,23,.12)}
+.agy-tuile .rond{width:58px;height:58px;border-radius:50%;margin:0 auto 10px;display:flex;align-items:center;justify-content:center;font-size:27px;background:var(--w-hover,rgba(21,128,61,.08));border:1px solid rgba(15,36,23,.08)}
+.agy-tuile .rond img{width:44px;height:44px;object-fit:contain;border-radius:50%}
+.agy-tuile .t{font-size:14px;font-weight:800;color:var(--brand,#15803d)}
+.agy-tuile .s{font-size:12px;color:#5f7268;margin-top:4px;line-height:1.45}
+.agy-tuile .gg{font-size:11.5px;color:#14261b;margin-top:4px;font-weight:600}
+.agy-tuile .tag{display:inline-block;margin-top:8px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;padding:3px 10px;border-radius:20px;background:var(--brand,#15803d);color:#fff}
+.agy-tuile .let{position:absolute;top:9px;left:11px;font-size:10.5px;font-weight:800;color:#5f7268;background:#f1f4f2;border-radius:6px;padding:1px 7px}
+.agy-tuile.on{border:2px solid var(--brand,#15803d)}
+.agy-tuile.lock{opacity:.62}
+.agy-tuile .cad{position:absolute;top:9px;right:11px;font-size:14px}
+.agy-tuile.add{border:2px dashed rgba(15,36,23,.25);background:transparent;box-shadow:none}
+.agy-h2{font-size:14px;font-weight:800;margin:24px 0 11px;display:flex;align-items:center;gap:9px;color:#14261b}
+.agy-h2:after{content:"";flex:1;height:1px;background:rgba(15,36,23,.14)}
+.agy-card{background:#fff;border:1px solid rgba(15,36,23,.12);border-radius:13px;padding:14px;box-shadow:0 1px 3px rgba(15,36,23,.05)}
+.agy-note{margin-top:16px;background:#fff;border:1px solid rgba(15,36,23,.12);border-radius:11px;padding:12px 14px;font-size:12.5px;color:#5f7268;line-height:1.6}
+.agy-load{padding:30px 0;text-align:center;color:#5f7268;font-size:13px}
+.agy-ov .fi{background:#fff;color:#14261b;border:1px solid rgba(15,36,23,.2)}
+.agy-ov .fl{color:#5f7268}
+.agy-ov .fb-ghost{background:#fff;color:#14261b;border:1px solid rgba(15,36,23,.2)}
+.agy-ov .fb-ghost:hover{background:#f1f4f2}
+.agy-ov .badge-green{background:rgba(21,128,61,.12);color:#15803d}
+.agy-ov .badge-amber{background:rgba(180,83,9,.12);color:#b45309}
+.agy-ov .badge-slate{background:rgba(95,114,104,.12);color:#5f7268}
+.agy-seg{display:flex;gap:6px;flex-wrap:wrap}
+.agy-seg button{border:1px solid rgba(15,36,23,.2);background:#fff;color:#14261b;border-radius:20px;padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit}
+.agy-seg button.on{background:var(--brand,#15803d);color:#fff;border-color:var(--brand,#15803d)}
+.agy-bande{display:flex;align-items:stretch;justify-content:space-between;gap:10px;border-radius:10px;padding:9px;margin-bottom:9px;flex-wrap:wrap}
+.agy-bande .ga{background:#fff;border-radius:7px;padding:8px 13px;flex:1 1 200px}
+.agy-bande .ga .l{font-size:11px;font-weight:800;color:#334155;letter-spacing:.03em;text-transform:uppercase}
+.agy-bande .ga .v{font-size:19px;font-weight:800;color:#0f172a;margin-top:2px}
+.agy-bande .dr{background:rgba(0,0,0,.30);color:#fff;border-radius:7px;padding:8px 13px;text-align:right;flex:1 1 200px}
+.agy-bande .dr .l{font-size:10.5px;font-weight:800;letter-spacing:.04em;color:rgba(255,255,255,.82);text-transform:uppercase}
+.agy-bande .dr .v{font-size:17px;font-weight:800;margin-top:2px}
+.agy-mk{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin-top:14px}
+.agy-mk .agy-card .nm{font-weight:800;font-size:14px;color:var(--brand,#15803d)}
+.agy-mk .ln{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:5px 0;border-bottom:1px solid rgba(15,36,23,.07)}
+.agy-mk .ln:last-child{border-bottom:0}
+.agy-mk .ln b{font-weight:800}
+#agyRetour{position:fixed;left:14px;bottom:16px;z-index:940;background:var(--brand-dark,#0a1f14);color:#fff;border:1px solid var(--gold,#d4a03c);border-radius:22px;padding:9px 15px;font-weight:800;font-size:12.5px;box-shadow:0 6px 18px rgba(0,0,0,.3);cursor:pointer;font-family:inherit}
+@media(max-width:600px){
+  .agy-wrap{padding:14px 11px 60px}
+  .agy-grid{grid-template-columns:1fr 1fr;gap:10px}
+  .agy-tuile{padding:14px 9px}
+  .agy-tuile .rond{width:48px;height:48px;font-size:23px}
+  .agy-tuile .t{font-size:13px}
+  .agy-bar .mq{max-width:50vw;font-size:14px}
+  .agy-bande .ga,.agy-bande .dr{flex:1 1 46%;min-width:0}
+  .agy-bande .ga .v{font-size:16px}.agy-bande .dr .v{font-size:15px}
+}`;
+  document.head.appendChild(st);
 }
-function agxPrintCartesMode(mode){
-  const ids = (AGX_CARTE_PENDING||[]).slice(); if (!ids.length) return;
-  closeModal();
-  const keep = CARTE.prefill;
-  AGX_CARTE_BYPASS = true; AGX_CARTE_CTX = { mode, ids, year: CARTE.year };
-  if (mode === 'blank') CARTE.prefill = false;
-  try { printCartes(ids); } finally { AGX_CARTE_BYPASS = false; AGX_CARTE_CTX = null; CARTE.prefill = keep; }
+function agyFermerTout(){
+  ['agyPortail','agyPage'].forEach(id=>{ const el = document.getElementById(id); if (el) el.remove(); });
 }
-/** Récapitulatif d'un élève pour l'année P (affiché sur la carte de l'année P+1). */
-function agxYearRecap(s, P){
-  const Y = P + 1, pm = nPaidByMonth(s.id); let paid = 0, rest = 0;
-  const cells = Array.from({length:12},(_,i)=>{
-    const ym = ymOf(P, i+1); const st = carteMonthState(s, ym, pm); paid += st.paid || 0;
-    if ((st.st === 'impaye' || st.st === 'partiel') && ym <= nTodayYM()) rest += st.balance || 0;
-    const sym = { paye:'✓', partiel:'◐', impaye:'✖', avenir:'·', avant:'—', inactif:'⏸' }[st.st] || '·';
-    const col = { paye:'#16a34a', partiel:'#d97706', impaye:'#dc2626' }[st.st] || '#94a3b8';
-    return `<span class="rcm"><i>${esc(agxMonShort(i+1))}</i><b style="color:${col}">${sym}</b></span>`;
-  }).join('');
-  let prior = 0; try { prior = studentDebtLedger(s.id).filter(m=>m.ym < ymOf(Y,1)).reduce((a,m)=>a+(Number(m.balance)||0),0); } catch(e){}
-  const older = Math.max(0, prior - rest);
-  const reset = agxYearReset();
-  const tail = (rest + older) > 0
-    ? (reset ? `Reste ${P}${older?' et antérieur':''} : <b>${fmtGNF(rest + older)}</b> — <b>arrêté (remis à zéro)</b>`
-             : `Reste ${P}${older?' + antérieur ('+fmtGNF(older)+')':''} : <b style="color:#b91c1c">${fmtGNF(rest + older)}</b> — <b>reporté sur ${Y}</b>`)
-    : `<b style="color:#15803d">À jour pour ${P} ✓</b>`;
-  return `<div class="agx-rc-box"><div class="rct">Récapitulatif ${P} — versé : <b>${fmtGNF(paid)}</b></div><div class="rcs">${cells}</div><div class="rcf">${tail}</div></div>`;
+function agyGNF(n){ try { return fmtGNF(n); } catch(e){ return (Math.round(Number(n)||0)).toLocaleString('fr-FR') + ' GNF'; } }
+function agyLogo(){ return (DB && DB.centerLogo) || (typeof AGM_LOGO !== 'undefined' ? AGM_LOGO : ''); }
+function agyPeutAdmin(){ return !!(currentUser() && isAdminOrAbove()); }
+function agyPeutDirection(){ return !!(currentUser() && isFondateur()); }
+function agyPeutPage(page){
+  const u = currentUser(); if (!u) return false;
+  const it = NAV_ITEMS.find(x=>x.id===page);
+  return !!(it && it.roles.indexOf(u.role) >= 0 && (!it.cond || it.cond()));
 }
-/** Transforme la page des cartes (récapitulatif, cartes vierges) au moment de l'impression. */
-function agxCartesTransform(html, ctx){
-  if (!ctx || ctx.mode === 'normal') return html;
-  const studs = ctx.ids.map(id=>(DB.students||[]).find(s=>s.id===id)).filter(Boolean);
-  const P = nThemeColor();
-  let css = '';
-  if (ctx.mode === 'recap'){
-    css = `.carte.agx-rc td{height:7.4mm}.carte.agx-rc.has-nb td{height:6.6mm}
-      .agx-rc-box{border:1.2px solid ${P};border-radius:2mm;padding:1mm 1.8mm;margin-top:1.4mm;background:#f6faf7;font-size:7pt}
-      .rct{font-weight:700;margin-bottom:.6mm}.rcs{display:flex;gap:.5mm}.rcm{flex:1;text-align:center;border:1px solid #cbd5e1;border-radius:1mm;background:#fff;line-height:1.05;padding:.3mm 0}
-      .rcm i{display:block;font-style:normal;font-size:5.6pt;color:#555}.rcm b{font-size:7.5pt}.rcf{margin-top:.6mm}`;
-    let k = 0;
-    html = html.replace(/<div class="carte/g, ()=>'<div class="carte agx-rc');
-    html = html.replace(/<div class="ftr">/g, ()=>{ const s = studs[Math.floor(k++/2)]; return (s ? agxYearRecap(s, ctx.year - 1) : '') + '<div class="ftr">'; });
+function agyBarre(titre, sous, droite){
+  const logo = agyLogo();
+  return `<div class="agy-bar"><div class="g">${logo?`<img src="${esc(logo)}" alt="">`:''}
+      <div style="min-width:0"><div class="mq">${esc(titre)}</div>${sous?`<div class="sb">${esc(sous)}</div>`:''}</div></div>
+    <div class="g">${droite||''}</div></div>`;
+}
+/** Page plein écran (Administration, Direction, blocs) avec bouton Retour vers le portail. */
+function agyPage(titre, sous, corps){
+  agyStyle();
+  const old = document.getElementById('agyPage'); if (old) old.remove();
+  const d = document.createElement('div'); d.id = 'agyPage'; d.className = 'agy-ov'; d.style.zIndex = '960';
+  d.innerHTML = agyBarre(titre, sous, `<button class="ret" onclick="agyRetourPortail()">← Retour</button>`)
+    + `<div class="agy-wrap" id="agyPageCorps">${corps}</div>`;
+  document.body.appendChild(d);
+  try { d.scrollTop = 0; } catch(e){}
+  return d;
+}
+function agyRetourPortail(){ const p = document.getElementById('agyPage'); if (p) p.remove(); if (!document.getElementById('agyPortail')) agyPortail(); }
+/** Boutons « 🏠 Portail » : menu latéral (ordinateur) et barre du haut (téléphone). */
+function agyBoutonsPortail(){
+  const foot = document.querySelector('#agcm-app .sidebar-foot');
+  if (foot && !document.getElementById('agyBtnPortail')){
+    const lo = foot.querySelector('button[onclick="doLogout()"]');
+    const b = document.createElement('button');
+    b.id = 'agyBtnPortail'; b.className = 'fb fb-gold fb-sm'; b.style.cssText = 'width:100%;margin-bottom:7px';
+    b.textContent = '🏠 Portail'; b.onclick = function(){ agyPortail(); };
+    if (lo) foot.insertBefore(b, lo); else foot.appendChild(b);
   }
-  return html.replace('</style>', css + '</style>');
+  const top = document.getElementById('cloudBtnTop');
+  if (top && !document.getElementById('agyBtnPortailTop')){
+    const b = document.createElement('button');
+    b.id = 'agyBtnPortailTop'; b.className = 'cloud-btn'; b.title = 'Portail';
+    b.style.cssText = 'padding:6px 10px;border-radius:18px;margin-right:6px';
+    b.textContent = '🏠'; b.onclick = function(){ agyPortail(); };
+    top.parentNode.insertBefore(b, top);
+  }
+}
+let AGY_RETOUR = null;
+/** Petit bouton « ← Administration » quand un outil a été ouvert depuis l'Administration. */
+function agyRetourChip(page){
+  AGY_RETOUR = page || null;
+  let b = document.getElementById('agyRetour');
+  if (!page){ if (b) b.remove(); return; }
+  agyStyle();
+  if (!b){ b = document.createElement('button'); b.id = 'agyRetour'; document.body.appendChild(b); }
+  b.textContent = '← Administration';
+  b.onclick = function(){ agyRetourChip(null); agyAdministration(); };
+}
+function agyAllerA(page, ancre){
+  if (!agyPeutPage(page)){ toast("⛔ Vous n'avez pas accès à cet élément."); return; }
+  agyFermerTout();
+  navigate(page);
+  agyRetourChip(page);
+  if (ancre) setTimeout(function(){
+    try {
+      const b = Array.from(document.querySelectorAll('#pageContent .card b')).find(x=>String(x.textContent||'').indexOf(ancre) >= 0);
+      if (b) b.closest('.card').scrollIntoView({ behavior:'smooth', block:'start' });
+    } catch(e){}
+  }, 180);
 }
 
-/* ---- Réglages : remise à zéro + mensualité minimum ---- */
-function agxNewYearSettingsHtml(F_){
-  const F = isFondateur(), fm = agxFeeMin(), yrs = Object.keys(fm.years).sort();
-  const item = 'border:1px solid var(--line);border-radius:11px;padding:11px 12px;margin-bottom:9px;background:var(--panel)';
-  const help = 'font-size:11.5px;color:var(--muted);margin-top:4px';
-  return `<div style="${item}"><label style="display:flex;gap:9px;align-items:flex-start;font-weight:700;cursor:${F?'pointer':'default'}">
-      <input type="checkbox" style="margin-top:3px;flex-shrink:0;width:18px;height:18px" ${agxYearReset()?'checked':''} ${F?`onchange="agxToggle('yearReset',this.checked)"`:'disabled'}>
-      <span>🗓️ Nouvelle année : remettre à zéro les dettes de l’année précédente</span></label>
-      <div style="${help}">Activé : les cartes et fiches de paiement par tuteur de la nouvelle année n’affichent pas les dettes des années précédentes (elles sont arrêtées) et le paiement groupé par tuteur règle d’abord l’année en cours. Désactivé : les dettes de l’année précédente suivent la fiche de paiement de l’année suivante. Les montants restent enregistrés dans « Dettes de scolarité ».</div></div>
-    <div style="${item}"><label style="display:flex;gap:9px;align-items:flex-start;font-weight:700;cursor:${F?'pointer':'default'}">
-      <input type="checkbox" style="margin-top:3px;flex-shrink:0;width:18px;height:18px" ${fm.on?'checked':''} ${F?`onchange="agxFeeMinToggle(this.checked)"`:'disabled'}>
-      <span>💰 Mensualité minimum (frais de scolarité) par année</span></label>
-      <div style="${help}">Activé : sur les nouvelles cartes, tout montant inférieur au minimum (internat / externat) est ajusté automatiquement pour tous les élèves payants ; les montants supérieurs restent tels quels. Un montant modifié ensuite à la main par le personnel prime. Chaque nouvelle année : nouveau minimum si vous le changez, sinon l’ancien est maintenu.</div>
-      ${yrs.length?`<div style="margin-top:8px;font-size:12.5px">${yrs.map(y=>{ const r = fm.years[y]; const nC = Object.keys(fm.custom[y]||{}).length; return `<div style="display:flex;justify-content:space-between;gap:8px;border-top:1px dashed var(--line);padding:5px 0"><span><b>${esc(y)}</b> (dès ${esc(monthYearLabel(r.from||y+'-01'))}) : internat <b>${fmtGNF(r.internat)}</b> · externat <b>${fmtGNF(r.externat)}</b>${nC?' · '+nC+' montant(s) particulier(s)':''}</span>${F?`<button class="fb fb-ghost fb-sm" onclick="agxFeeMinForm('${y}')">✏️</button>`:''}</div>`; }).join('')}</div>`:''}
-      ${F?`<button class="fb fb-gold fb-sm" style="margin-top:8px" onclick="agxFeeMinForm()">💰 ${yrs.length?'Définir / modifier une année':'Définir la mensualité minimum'}</button>`:''}</div>`;
+/* ---------------------------------------------------------------------
+   7) LE PORTAIL
+   ------------------------------------------------------------------- */
+let AGY_PORTAIL_INFOS = null;   // { L: { nom, users, chiffres, acces } }
+function agyPortail(){
+  const me = currentUser(); if (!me){ toast('Session expirée : reconnectez-vous.'); return; }
+  agyStyle();
+  agyRetourChip(null);
+  const old = document.getElementById('agyPage'); if (old) old.remove();
+  try { document.getElementById('sidebar').classList.remove('open'); } catch(e){}
+  let ov = document.getElementById('agyPortail');
+  if (!ov){ ov = document.createElement('div'); ov.id = 'agyPortail'; ov.className = 'agy-ov'; document.body.appendChild(ov); }
+  agyRendrePortail(ov, AGY_PORTAIL_INFOS);
+  agyChargerPortail();
 }
-function agxFeeMinToggle(on){
-  if (!isFondateur()) return;
-  const fm = Object.assign({}, (DB.agxCfg && DB.agxCfg.feeMin) || {}); fm.on = !!on;
-  if (on && !Object.keys(fm.years||{}).length){ fm.on = false; if (agxSaveCfg({ feeMin: fm })) agxFeeMinForm(); return; }
-  if (!agxSaveCfg({ feeMin: fm })) return;
-  logAction('Réglage du fondateur', 'Mensualité minimum ' + (on ? 'activée' : 'désactivée'));
-  toast(on ? '✅ Mensualité minimum appliquée.' : '⏸️ Mensualité minimum désactivée — montants enregistrés de chaque élève.');
-  renderSettings();
+async function agyChargerPortail(){
+  const me = currentUser(); if (!me) return;
+  const infos = {};
+  try {
+    const now = new Date(), y = now.getFullYear(), m = now.getMonth()+1;
+    if (isFondateur()){
+      const res = await agyLireTous(false);
+      res.forEach(x=>{ infos[x.L] = { nom: agyNom(x.L, x.data), users: x.data ? x.data.users : [], acces: true, dispo: !!x.data,
+        chiffres: x.data ? agyChiffres(x.data, y, m) : null }; });
+    } else {
+      await agyChargerMeta();
+      const res = await Promise.all(agyBlocsConnus().map(L => agyLireComptes(L)));
+      const mail = String(me.email||'').toLowerCase();
+      res.forEach(x=>{ infos[x.L] = { nom: x.L === agyActif() ? DB.centerName : agyNom(x.L), users: x.users, dispo: true,
+        acces: x.L === agyActif() || agyArr(x.users).some(u=>u && u.is_active && String(u.email||'').toLowerCase() === mail) }; });
+    }
+  } catch(e){ console.warn('AGM-Y portail', e); }
+  AGY_PORTAIL_INFOS = infos;
+  const ov = document.getElementById('agyPortail');
+  if (ov) agyRendrePortail(ov, infos);
 }
-let AGX_FM = null;
-function agxFeeMinForm(year){
+function agyRendrePortail(ov, infos){
+  const me = currentUser(); if (!me) return;
+  const actif = agyActif(), fond = isFondateur();
+  const blocs = agyBlocsConnus();
+  const nomEtab = fond ? agyNom('A', actif === 'A' ? DB : null) : (DB.centerName || agyNom(actif));
+  const t = [];
+  const lieu = DB.centerAddress || '';
+  t.push(`<div class="agy-tuile${agyPeutAdmin()?'':' lock'}" onclick="agyAdministration()">${agyPeutAdmin()?'':'<span class="cad">🔒</span>'}
+    <div class="rond">⚙️</div><div class="t">Administration</div><div class="s">Réglages, personnes, contrôle</div></div>`);
+  t.push(`<div class="agy-tuile${agyPeutDirection()?'':' lock'}" onclick="agyDirection()">${agyPeutDirection()?'':'<span class="cad">🔒</span>'}
+    <div class="rond">${agyLogo()?`<img src="${esc(agyLogo())}" alt="">`:'🧭'}</div><div class="t">Direction</div><div class="s">Situation générale${fond && blocs.length>1?' de vos '+blocs.length+' markaz':''}</div></div>`);
+  blocs.forEach(L=>{
+    const inf = (infos && infos[L]) || null;
+    const acces = fond || L === actif || (inf && inf.acces);
+    if (!acces) return;
+    const on = L === actif;
+    const nom = inf && inf.nom ? inf.nom : agyNom(L);
+    const resp = inf && inf.users ? agyResponsables(inf.users) : (on ? agyResponsables(DB.users) : '');
+    const ch = inf && inf.chiffres;
+    t.push(`<div class="agy-tuile${on?' on':''}" onclick="agyChoisirBloc('${L}')"><span class="let">${L === 'A' ? 'A · principal' : L}</span>
+      <div class="rond">🕌</div><div class="t">Markaz</div><div class="s">${esc(nom)}</div>
+      ${resp?`<div class="gg">${esc(resp)}</div>`:''}
+      ${ch?`<div class="s">${ch.eleves} élève(s) actif(s)</div>`:''}
+      ${inf && inf.dispo === false ? '<div class="s" style="color:#b45309">Hors ligne — non encore lu</div>' : ''}
+      ${on?'<span class="tag">ouvert</span>':''}</div>`);
+  });
+  if (fond && blocs.length < AGY_LETTRES.length){
+    t.push(`<div class="agy-tuile add" onclick="agyBlocsPage(true)"><div class="rond" style="background:transparent">➕</div>
+      <div class="t">Ajouter un markaz</div><div class="s">${AGY_LETTRES.length - blocs.length} place(s) restante(s) sur ${AGY_LETTRES.length}</div></div>`);
+  }
+  let recap = '';
+  if (fond){
+    const rows = blocs.map(L=>({ L, inf: infos && infos[L] })).filter(x=>x.inf && x.inf.chiffres);
+    if (!infos) recap = `<div class="agy-load">Lecture de vos markaz…</div>`;
+    else if (rows.length){
+      const now = new Date();
+      recap = `<div class="agy-h2">Ce mois-ci — ${esc(monthLabel(now.getMonth()+1))} ${now.getFullYear()}</div><div class="agy-mk">`
+        + rows.map(x=>{ const c = x.inf.chiffres; return `<div class="agy-card"><div class="nm">${esc(x.inf.nom)} <span class="badge badge-slate">${x.L}</span></div>
+            <div class="ln"><span>Élèves actifs</span><b>${c.eleves}</b></div>
+            <div class="ln"><span>Recettes du mois</span><b>${agyGNF(c.recettes)}</b></div>
+            <div class="ln"><span>Impayés des parents</span><b style="color:#b91c1c">${agyGNF(c.impayes)}</b></div></div>`; }).join('')
+        + `</div>`;
+    }
+  }
+  ov.innerHTML = agyBarre(nomEtab, fond && blocs.length > 1 ? blocs.length + ' markaz' : 'Portail',
+      `<span class="qui">👤 ${esc(((me.first_name||'')+' '+(me.last_name||'')).trim())}</span>
+       <button class="out" onclick="agyDeconnexion()">⎋ Déconnexion</button>`)
+    + `<div class="agy-wrap">
+        <div class="agy-grid">${t.join('')}</div>
+        ${recap}
+        <div class="agy-note">Touchez un <b>markaz</b> pour y travailler. Le bouton <b>🏠 Portail</b> (menu, ou en haut sur téléphone) ramène ici à tout moment.${lieu?'<br>📍 '+esc(lieu):''}</div>
+      </div>`;
+  try { translateDom(ov); } catch(e){}
+}
+function agyDeconnexion(){ agyFermerTout(); agyRetourChip(null); doLogout(); }
+async function agyChoisirBloc(L){
+  if (L === agyActif()){ agyFermerTout(); return; }
+  const ok = await agyOuvrir(L);
+  if (ok) agyFermerTout();
+}
+
+/* ---------------------------------------------------------------------
+   8) ADMINISTRATION
+   ------------------------------------------------------------------- */
+function agyAdministration(){
+  if (!agyPeutAdmin()){ toast("⛔ Vous n'avez pas accès à cet élément."); return; }
+  const fond = isFondateur(), actif = agyActif(), blocs = agyBlocsConnus();
+  const T = [
+    ['Le markaz', [
+      { ic:'⚙️', t:'Réglages du markaz', d:'Nom, logo, adresse, téléphone, thème, langue, calendrier, mot de passe.', page:'settings' },
+      { ic:'📋', t:'Fiche de renseignement', d:"La fiche remise aux parents qui souhaitent inscrire leur enfant.", page:'fiche' },
+      { ic:'🕌', t:'Blocs de markaz', d:"Créer un markaz (3 au total), voir les markaz existants et y entrer.", act:'agyBlocsPage()', fond:true },
+    ]],
+    ['Les personnes', [
+      { ic:'🧑‍🏫', t:'Enseignants', d:'Créer un enseignant et son compte, sa photo, son groupe.', page:'teachers' },
+      { ic:'👷', t:'Personnel', d:"Personnel sans accès à l'application : paie, bulletins, badges.", page:'personnel' },
+      { ic:'🔑', t:'Comptes de connexion', d:"Mots de passe, activation des comptes, ajout d'un comptable.", page:'settings', ancre:'Comptes du personnel', fond:true },
+      { ic:'💵', t:'Salaires', d:'Salaires des enseignants du mois.', page:'salaries' },
+    ]],
+    ['Le contrôle', [
+      { ic:'💰', t:'Finances', d:'Recettes, dépenses et bénéfice du markaz.', page:'finance' },
+      { ic:'💸', t:'Dépenses', d:'Désignation, quantité, total et personne qui a reçu.', page:'depenses' },
+      { ic:'🕓', t:'Historique', d:'Journal des actions : qui a fait quoi, et quand.', page:'historique' },
+      { ic:'🗄️', t:'Archives', d:'Élèves archivés ou partis du markaz.', page:'archives' },
+    ]],
+  ];
+  const tuile = x => `<div class="agy-tuile" style="text-align:left" onclick="${x.act ? x.act : `agyAllerA('${x.page}'${x.ancre?`,'${x.ancre}'`:''})`}">
+      <div class="rond" style="margin:0 0 10px;width:46px;height:46px;font-size:22px;border-radius:12px">${x.ic}</div>
+      <div class="t">${esc(x.t)}</div><div class="s">${esc(x.d)}</div></div>`;
+  const corps = (fond && blocs.length > 1 ? `<div class="agy-card" style="margin-bottom:6px">
+        <div style="font-size:12.5px;color:#5f7268;margin-bottom:8px">Markaz concerné par les outils ci-dessous :</div>
+        <div class="agy-seg">${blocs.map(L=>`<button class="${L===actif?'on':''}" onclick="agyAdminBloc('${L}')">${L} · ${esc(agyNom(L))}</button>`).join('')}</div></div>`
+      : `<div class="agy-card" style="margin-bottom:6px;font-size:12.5px;color:#5f7268">Markaz concerné : <b style="color:#14261b">${esc(DB.centerName||'')}</b>${blocs.length>1?' — pour un autre markaz, passez par le portail.':''}</div>`)
+    + T.map(([titre, items])=>{
+        const l = items.filter(x => (!x.fond || fond) && (!x.page || agyPeutPage(x.page)));
+        return l.length ? `<div class="agy-h2">${esc(titre)}</div><div class="agy-grid">${l.map(tuile).join('')}</div>` : '';
+      }).join('')
+    + `<div class="agy-note">Cette page rassemble le paramétrage. Chaque case ouvre l'outil existant du markaz <b>${esc(DB.centerName||'')}</b> : rien n'a été déplacé ni recréé. Le bouton <b>← Administration</b> (en bas à gauche) ramène ici.</div>`;
+  agyPage('Administration', agyNom('A', agyActif()==='A' ? DB : null), corps);
+}
+async function agyAdminBloc(L){ if (L === agyActif()) return; const ok = await agyOuvrir(L); if (ok) agyAdministration(); }
+
+/* ---------------------------------------------------------------------
+   9) DIRECTION
+   ------------------------------------------------------------------- */
+let AGY_DIR = null;   // { res, y, m }
+async function agyDirection(){
+  if (!agyPeutDirection()){ toast("⛔ Vous n'avez pas accès à cet élément."); return; }
+  const now = new Date();
+  agyPage('Direction', 'Situation générale de vos markaz', '<div class="agy-load">Lecture de vos markaz…</div>');
+  const res = await agyLireTous(false);
+  AGY_DIR = { res, y: AGY_DIR ? AGY_DIR.y : now.getFullYear(), m: AGY_DIR ? AGY_DIR.m : now.getMonth()+1 };
+  agyRendreDirection();
+}
+function agyDirPeriode(y, m){ if (!AGY_DIR) return; AGY_DIR.y = Number(y)||AGY_DIR.y; AGY_DIR.m = Number(m)||AGY_DIR.m; agyRendreDirection(); }
+async function agyDirActualiser(){ AGY_CACHE = null; await agyDirection(); }
+function agyDirCalcul(){
+  const { res, y, m } = AGY_DIR, actif = agyActif();
+  const rows = res.map(x=>({ L:x.L, nom: agyNom(x.L, x.data), frais: x.frais, c: x.data ? agyChiffres(x.L === actif ? DB : x.data, y, m) : null }));
+  const ok = rows.filter(r=>r.c);
+  const tot = { eleves:0, internat:0, externat:0, enseignants:0, recettes:0, depenses:0, solde:0, impayes:0, attente:0, hafiz:0 };
+  ok.forEach(r=>Object.keys(tot).forEach(k=>{ tot[k] += Number(r.c[k])||0; }));
+  const ici = rows.find(r=>r.L === actif) || ok[0] || { nom:'—', c:null };
+  return { rows, ok, tot, ici, y, m };
+}
+function agyRendreDirection(){
+  const z = document.getElementById('agyPageCorps'); if (!z || !AGY_DIR) return;
+  const { rows, ok, tot, ici, y, m } = agyDirCalcul();
+  const c0 = ici.c || { eleves:0, recettes:0, depenses:0, solde:0, impayes:0 };
+  const n = v => (Number(v)||0).toLocaleString('fr-FR');
+  const bande = (coul, lib, val, libT, totV, gnf) => `<div class="agy-bande" style="background:${coul}">
+      <div class="ga"><div class="l">${esc(lib)}</div><div class="v">${gnf ? agyGNF(val) : n(val)}</div></div>
+      <div class="dr"><div class="l">${esc(libT)}</div><div class="v">${gnf ? agyGNF(totV) : n(totV)}</div></div></div>`;
+  const yOpts = (function(){ const a = []; for (let k = new Date().getFullYear() + 1; k >= 2024; k--) a.push(`<option value="${k}" ${k===y?'selected':''}>${k}</option>`); return a.join(''); })();
+  const mOpts = Array.from({length:12},(_,i)=>i+1).map(k=>`<option value="${k}" ${k===m?'selected':''}>${esc(monthLabel(k))}</option>`).join('');
+  const manquants = rows.filter(r=>!r.c);
+  z.innerHTML = `
+    <div class="agy-card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <select class="fi" style="max-width:160px" onchange="agyDirPeriode(${y}, this.value)">${mOpts}</select>
+      <select class="fi" style="max-width:110px" onchange="agyDirPeriode(this.value, ${m})">${yOpts}</select>
+      <button class="fb fb-ghost fb-sm" onclick="agyDirActualiser()">🔄 Actualiser</button>
+      <button class="fb fb-gold fb-sm" onclick="agyDirImprimer()">🖨️ Imprimer</button>
+    </div>
+    <div style="font-size:12.5px;color:#475569;margin-bottom:12px">À gauche, le markaz ouvert : <b>${esc(ici.nom)}</b>. À droite, le total de vos ${ok.length} markaz — ${esc(monthLabel(m))} ${y}.</div>
+    ${bande('var(--brand,#15803d)', 'Élèves actifs', c0.eleves, 'Total des élèves', tot.eleves, false)}
+    ${bande('#0f766e', 'Recettes du mois', c0.recettes, 'Total des recettes', tot.recettes, true)}
+    ${bande('#b45309', 'Dépenses du mois', c0.depenses, 'Total des dépenses', tot.depenses, true)}
+    ${bande('#1e3a8a', 'Solde du mois', c0.solde, 'Solde général', tot.solde, true)}
+    ${bande('#b91c1c', 'Impayés des parents', c0.impayes, 'Total des impayés', tot.impayes, true)}
+    <div class="agy-h2">Markaz par markaz</div>
+    <div class="agy-mk">${rows.map(r=>{ const c = r.c; return `<div class="agy-card">
+        <div class="nm">${esc(r.nom)} <span class="badge badge-slate">${r.L}</span>${r.L===agyActif()?' <span class="badge badge-green">ouvert</span>':''}</div>
+        ${c ? `<div class="ln"><span>Élèves actifs</span><b>${c.eleves}</b></div>
+          <div class="ln"><span>Internat / Externat</span><b>${c.internat} / ${c.externat}</b></div>
+          <div class="ln"><span>Enseignants</span><b>${c.enseignants}</b></div>
+          <div class="ln"><span>Recettes</span><b>${agyGNF(c.recettes)}</b></div>
+          <div class="ln"><span>Dépenses</span><b>${agyGNF(c.depenses)}</b></div>
+          <div class="ln"><span>Solde</span><b style="color:${c.solde<0?'#b91c1c':'#15803d'}">${agyGNF(c.solde)}</b></div>
+          <div class="ln"><span>Impayés des parents</span><b style="color:#b91c1c">${agyGNF(c.impayes)}</b></div>
+          <div class="ln"><span>Paiements à approuver</span><b>${c.attente}</b></div>
+          ${r.frais===false?'<div style="font-size:11px;color:#b45309;margin-top:6px">Copie de l’appareil (hors ligne)</div>':''}`
+          : '<div style="font-size:12.5px;color:#b45309;margin-top:8px">Indisponible hors ligne sur cet appareil.</div>'}
+        </div>`; }).join('')}</div>
+    ${manquants.length?`<div class="agy-note" style="border-color:#f59e0b">⚠️ ${manquants.length} markaz non lu(s) (pas de connexion) : non compté(s) dans les totaux.</div>`:''}
+    <div class="agy-note">
+      <b>Recettes</b> et <b>dépenses</b> : mouvements du mois choisi, comme sur le tableau de bord de chaque markaz.<br>
+      <b>Impayés</b> : mensualités dues depuis l'inscription et achats à crédit non couverts, comme dans l'onglet des dettes — à la date d'aujourd'hui.<br>
+      Cet écran ne fait que lire : il ne modifie rien.</div>`;
+}
+function agyDirImprimer(){
+  if (!AGY_DIR) return;
+  const { rows, ok, tot, y, m } = agyDirCalcul();
+  const n = v => (Number(v)||0).toLocaleString('fr-FR');
+  const body = a4Kpis([{l:'Élèves actifs', v:n(tot.eleves)}, {l:'Recettes', v:agyGNF(tot.recettes)}, {l:'Dépenses', v:agyGNF(tot.depenses)}, {l:'Solde', v:agyGNF(tot.solde)}, {l:'Impayés', v:agyGNF(tot.impayes)}])
+    + a4Table(['Markaz','Élèves','Int./Ext.','Enseignants','Recettes','Dépenses','Solde','Impayés'],
+        ok.map(r=>[ '<b>' + esc(r.nom) + '</b> (' + r.L + ')', n(r.c.eleves), r.c.internat + ' / ' + r.c.externat, n(r.c.enseignants),
+          agyGNF(r.c.recettes), agyGNF(r.c.depenses), agyGNF(r.c.solde), agyGNF(r.c.impayes)]),
+        ['<b>Total</b>', n(tot.eleves), tot.internat + ' / ' + tot.externat, n(tot.enseignants), agyGNF(tot.recettes), agyGNF(tot.depenses), agyGNF(tot.solde), agyGNF(tot.impayes)])
+    + (rows.length > ok.length ? `<p style="font-size:10px;color:#b45309">${rows.length - ok.length} markaz non lu(s) faute de connexion.</p>` : '');
+  printA4('Direction — situation générale', body, { subtitle: monthLabel(m) + ' ' + y, sgLeft:'Le comptable', sgRight:'Le fondateur' });
+}
+
+/* ---------------------------------------------------------------------
+   10) BLOCS DE MARKAZ — liste et création (fondateur)
+   ------------------------------------------------------------------- */
+async function agyBlocsPage(ouvrirForm){
+  if (!isFondateur()){ toast("⛔ Vous n'avez pas accès à cet élément."); return; }
+  agyPage('Blocs de markaz', AGY_LETTRES.length + ' markaz au total : A (principal), B et C', '<div class="agy-load">Lecture de vos markaz…</div>');
+  const res = await agyLireTous(true);
+  agyRendreBlocs(res, ouvrirForm);
+}
+function agyRendreBlocs(res, ouvrirForm){
+  const z = document.getElementById('agyPageCorps'); if (!z) return;
+  const actif = agyActif(), meta = agyMeta(), libres = AGY_LETTRES.filter(L => L !== 'A' && !meta[L]);
+  const cartes = res.map(x=>{
+    const d = x.data, mt = meta[x.L] || {};
+    const nbE = d ? agyArr(d.students).filter(s=>s && s.status==='actif').length : null;
+    return `<div class="agy-card" style="border-left:5px solid ${x.L===actif?'var(--brand,#15803d)':'rgba(15,36,23,.18)'}">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap">
+        <div><div style="font-weight:800;font-size:15px;color:var(--brand,#15803d)">${x.L} · ${esc(agyNom(x.L, d))}</div>
+          <div style="font-size:12px;color:#5f7268;margin-top:2px">${x.L==='A'?'Markaz principal (données d’origine)':'Créé le '+esc(mt.cree_le?new Date(mt.cree_le).toLocaleDateString('fr-FR'):'—')+(mt.cree_par?' par '+esc(mt.cree_par):'')}</div>
+          <div style="font-size:12px;color:#14261b;margin-top:4px">${d ? (nbE + ' élève(s) actif(s) · ' + agyArr(d.teachers).length + ' enseignant(s) · ' + agyArr(d.users).length + ' compte(s)') : '<span style="color:#b45309">Pas encore lu sur cet appareil (hors ligne)</span>'}</div></div>
+        ${x.L===actif ? '<span class="badge badge-green">ouvert</span>' : `<button class="fb fb-gold fb-sm" onclick="agyChoisirBloc('${x.L}')">Entrer →</button>`}
+      </div></div>`;
+  }).join('<div style="height:10px"></div>');
+  const form = libres.length ? `<div class="agy-card" id="agyCreerCarte" style="border:2px dashed rgba(15,36,23,.25)">
+      <div style="font-weight:800;font-size:14px;margin-bottom:4px">➕ Créer le markaz ${libres[0]}</div>
+      <div style="font-size:12px;color:#5f7268;margin-bottom:12px">Le nouveau markaz démarre <b>vide</b> : ses élèves, enseignants, comptes et paiements lui sont propres. Seul votre compte de fondateur y est posé pour que vous puissiez y entrer. Une connexion Internet est nécessaire.</div>
+      <div class="fg"><label class="fl">Nom du markaz *</label><input class="fi" id="agyNvNom" placeholder="Ex : Markaz Al-Nour — annexe" autocomplete="off"></div>
+      <div class="fg2">
+        <div class="fg"><label class="fl">Adresse / quartier</label><input class="fi" id="agyNvAdr" value="${esc(DB.centerAddress||'')}" autocomplete="off"></div>
+        <div class="fg"><label class="fl">Téléphone</label><input class="fi" id="agyNvTel" value="${esc(DB.centerPhone||'')}" placeholder="+224…" autocomplete="off"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:2px 0 12px;cursor:pointer"><input type="checkbox" id="agyNvLogo" checked> Reprendre le logo et les couleurs du markaz ouvert</label>
+      <div id="agyNvMsg" style="display:none;font-size:12.5px;margin-bottom:10px;padding:9px 11px;border-radius:9px"></div>
+      <button class="fb fb-gold" style="width:100%" id="agyNvBtn" onclick="agyCreerBloc()">🕌 Créer le markaz ${libres[0]}</button>
+    </div>` : `<div class="agy-note">Vous avez atteint ${AGY_LETTRES.length} markaz : c'est le maximum.</div>`;
+  z.innerHTML = cartes + '<div style="height:16px"></div>' + form
+    + `<div class="agy-note">Chaque markaz a ses propres élèves, enseignants, comptes, paiements et réglages. Les comptes (administrateur, enseignant, comptable) se créent <b>dans le markaz concerné</b> : à la connexion, chacun est conduit automatiquement dans son markaz. Vous, fondateur, passez de l'un à l'autre par le <b>portail</b>.</div>`;
+  if (ouvrirForm){ const f = document.getElementById('agyNvNom'); if (f) setTimeout(()=>{ try { f.scrollIntoView({block:'center'}); f.focus(); } catch(e){} }, 150); }
+}
+function agyMsg(txt, type){
+  const el = document.getElementById('agyNvMsg'); if (!el) return;
+  el.style.display = txt ? 'block' : 'none';
+  el.style.background = type === 'err' ? 'rgba(185,28,28,.08)' : (type === 'ok' ? 'rgba(21,128,61,.10)' : 'rgba(15,36,23,.05)');
+  el.style.color = type === 'err' ? '#b91c1c' : '#14261b';
+  el.innerHTML = txt || '';
+}
+async function agyCreerBloc(){
   if (!isFondateur()){ toast('⛔ Réservé au fondateur.'); return; }
-  const d = new Date(), cy = d.getFullYear(), fm = agxFeeMin();
-  const Y = Number(year) || (d.getMonth() >= 9 ? cy + 1 : cy);
-  const prev = fm.years[String(Y)] || (agxFeeRuleFor(ymOf(Y, 12)) || {});
-  AGX_FM = { year: Y, internat: prev.internat || '', externat: prev.externat || '', custom: Object.assign({}, fm.custom[String(Y)] || {}) };
-  agxFeeMinRender();
-}
-function agxFeeMinRender(){
-  const A = AGX_FM, cy = new Date().getFullYear(), Y = A.year;
-  const yOpts = [cy, cy+1, cy+2, cy+3].map(y=>`<option value="${y}" ${y===Y?'selected':''}>${y}</option>`).join('');
-  const from = Y > cy ? ymOf(Y, 1) : nTodayYM();
-  const ov = agxFeeOverrides();
-  const below = (DB.students||[]).filter(s=>s.status!=='non_actif' && paymentStatusOf(s)==='payant').map(s=>{
-    const min = Number(s.category==='internat' ? A.internat : A.externat) || 0, base = Number(s.monthly_fee)||0;
-    return { s, base, min };
-  }).filter(x=>x.min > 0 && x.base < x.min).sort((a,b)=>(a.s.category||'').localeCompare(b.s.category||'') || agxSName(a.s).localeCompare(agxSName(b.s)));
-  openModal(`<h3 style="margin:0 0 4px">💰 Mensualité minimum</h3>
-    <p style="color:var(--muted);font-size:12px;margin:0 0 12px">Les montants supérieurs restent inchangés. Les montants inférieurs sont ajustés automatiquement dès ${esc(monthYearLabel(from))} (rien n’est réécrit dans les fiches des élèves, les mois passés ne changent pas).</p>
-    <div class="fg"><label class="fl">Année</label><select class="fi" onchange="agxFeeMinCollect();AGX_FM.year=Number(this.value);const p=agxFeeMin().years[this.value]||agxFeeRuleFor(this.value+'-12')||{};AGX_FM.internat=p.internat||AGX_FM.internat;AGX_FM.externat=p.externat||AGX_FM.externat;AGX_FM.custom=Object.assign({},agxFeeMin().custom[this.value]||{});agxFeeMinRender()">${yOpts}</select></div>
-    <div class="fg2"><div class="fg"><label class="fl">🏠 Internat — minimum / mois</label><input class="fi" type="number" min="0" id="fmInt" value="${esc(A.internat)}" onchange="agxFeeMinCollect();agxFeeMinRender()"></div>
-      <div class="fg"><label class="fl">🚶 Externat — minimum / mois</label><input class="fi" type="number" min="0" id="fmExt" value="${esc(A.externat)}" onchange="agxFeeMinCollect();agxFeeMinRender()"></div></div>
-    <div class="fl" style="margin-top:4px">${below.length} élève(s) au-dessous du minimum — ajustés automatiquement</div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">Laissez vide pour appliquer le minimum, ou saisissez un montant particulier pour un élève.</div>
-    <div style="max-height:40vh;overflow:auto">${below.map(x=>`<div style="display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:9px;padding:6px 8px;margin-bottom:5px;background:var(--panel)">
-      <div style="flex:1;min-width:0;font-size:12.5px"><b>${esc(agxSName(x.s))}</b><div style="font-size:11px;color:var(--muted)">${x.s.category==='internat'?'Internat':'Externat'} · actuel ${fmtGNF(x.base)} → <b>${fmtGNF(x.min)}</b>${ov[x.s.id]?' · <span style="color:#b45309">modifié à la main le '+esc(new Date(ov[x.s.id].at).toLocaleDateString('fr-FR'))+'</span>':''}</div></div>
-      <input class="fi" type="number" min="0" style="max-width:120px;padding:7px" data-fmc="${x.s.id}" placeholder="${x.min}" value="${esc(A.custom[x.s.id] ?? '')}"></div>`).join('') || '<div style="font-size:12px;color:var(--muted)">Aucun élève sous le minimum.</div>'}</div>
-    <div style="display:flex;gap:8px;margin-top:12px"><button class="fb fb-gold" style="flex:1" onclick="agxFeeMinSave()">💾 Enregistrer et activer</button><button class="fb fb-ghost" onclick="closeModal()">Annuler</button></div>
-    ${agxFeeMin().years[String(Y)]?`<button class="fb fb-danger fb-sm" style="width:100%;margin-top:8px" onclick="agxFeeMinDelete()">🗑️ Supprimer le minimum de ${Y}</button>`:''}`);
-}
-function agxFeeMinCollect(){
-  const A = AGX_FM; if (!A) return;
-  const i = document.getElementById('fmInt'), e = document.getElementById('fmExt');
-  if (i) A.internat = i.value; if (e) A.externat = e.value;
-  document.querySelectorAll('[data-fmc]').forEach(el=>{ const v = el.value.trim(); if (v === '') delete A.custom[el.dataset.fmc]; else A.custom[el.dataset.fmc] = Math.max(0, Number(v)||0); });
-}
-function agxFeeMinSave(){
-  agxFeeMinCollect(); const A = AGX_FM; if (!A || !isFondateur()) return;
-  const ni = Math.max(0, Number(A.internat)||0), ne = Math.max(0, Number(A.externat)||0);
-  if (!ni && !ne){ toast('Indiquez au moins un minimum (internat ou externat).'); return; }
-  const cy = new Date().getFullYear(), Y = String(A.year);
-  const fm = JSON.parse(JSON.stringify((DB.agxCfg && DB.agxCfg.feeMin) || {}));
-  fm.years = fm.years || {}; fm.custom = fm.custom || {};
-  const old = fm.years[Y];
-  const from = (old && old.from) || (Number(Y) > cy ? Y + '-01' : nTodayYM());
-  const changed = !old || Number(old.internat) !== ni || Number(old.externat) !== ne;
-  fm.years[Y] = { internat: ni, externat: ne, from, at: changed ? Date.now() : (old.at || Date.now()) };
-  fm.custom[Y] = Object.assign({}, A.custom);
-  fm.on = true;
-  if (!agxSaveCfg({ feeMin: fm })) return;
-  logAction('Mensualité minimum', Y + ' — internat ' + fmtGNF(ni) + ' · externat ' + fmtGNF(ne) + ' (dès ' + monthYearLabel(from) + ')');
-  closeModal(); toast('✅ Mensualité minimum ' + Y + ' enregistrée et appliquée.'); renderSettings();
-}
-function agxFeeMinDelete(){
-  const A = AGX_FM; if (!A || !isFondateur()) return; const Y = String(A.year);
-  if (!confirm('Supprimer la mensualité minimum de ' + Y + ' ? (Le minimum de l’année précédente, s’il existe, continue de s’appliquer.)')) return;
-  const fm = JSON.parse(JSON.stringify((DB.agxCfg && DB.agxCfg.feeMin) || {}));
-  if (fm.years) delete fm.years[Y]; if (fm.custom) delete fm.custom[Y];
-  if (!Object.keys(fm.years||{}).length) fm.on = false;
-  if (!agxSaveCfg({ feeMin: fm })) return;
-  logAction('Mensualité minimum', Y + ' supprimée'); closeModal(); renderSettings();
+  const nom = String((document.getElementById('agyNvNom')||{}).value||'').trim();
+  const adr = String((document.getElementById('agyNvAdr')||{}).value||'').trim();
+  const tel = String((document.getElementById('agyNvTel')||{}).value||'').trim();
+  const avecLogo = !!(document.getElementById('agyNvLogo')||{}).checked;
+  if (!nom){ agyMsg('Indiquez le nom du nouveau markaz.', 'err'); return; }
+  const mk = agyMk();
+  if (!mk){ agyMsg("Ce markaz n'est pas encore enregistré en ligne.", 'err'); return; }
+  const btn = document.getElementById('agyNvBtn'); if (btn) btn.disabled = true;
+  agyMsg('⏳ Vérification de la connexion…');
+  try {
+    try { await waitForCloud(4000); } catch(e){}
+    if (!cloudAvailable()){ agyMsg('⚠️ Une connexion Internet est nécessaire pour créer un markaz.', 'err'); return; }
+    await agyChargerMeta();
+    const meta = agyMeta();
+    const L = AGY_LETTRES.find(x => x !== 'A' && !meta[x]);
+    if (!L){ agyMsg('Vous avez déjà ' + AGY_LETTRES.length + ' markaz.', 'err'); return; }
+    const me = currentUser();
+    const fondateur = JSON.parse(JSON.stringify(me)); fondateur.role = 'fondateur'; fondateur.is_active = true;
+    const nv = {
+      centerName: nom, centerAddress: adr, centerPhone: tel, centerLogo: avecLogo ? (DB.centerLogo || null) : null,
+      users: [fondateur], teachers: [], students: [],
+      juz: JUZ_NAMES.map((n,i)=>({ number:i+1, name_fr:n })),
+      progressions: [], evaluations: [], transactions: [], payments: [], purchases: [],
+      salaries: [], consumables: [], stockMovements: [], archives: [],
+      matriculeSeq: 0, receiptSeq: 0,
+    };
+    if (avecLogo && DB.theme) nv.theme = JSON.parse(JSON.stringify(DB.theme));
+    agyMsg('⏳ Création de « ' + esc(nom) + ' » en ligne…');
+    const charge = Object.assign({}, nv, { _meta: { updatedAt: firebase.database.ServerValue.TIMESTAMP, by: 'fondateur:' + me.id, device: 'creation' } });
+    const w1 = await agyEcrire('agm_markaz/' + mk + '/blocs/' + L + '/data', charge, 20000);
+    if (!w1.ok){
+      const code = (w1.err && (w1.err.code || w1.err.message)) || 'inconnu';
+      const refus = /permission/i.test(String(code));
+      agyMsg('✖ La base Firebase a refusé la création (' + esc(code) + ').' + (refus
+        ? `<br>Ajoutez dans les règles de la base, sous <b>agm_markaz → $markazId</b>, l'autorisation du nœud <b>blocs</b> (mêmes conditions que <b>data</b>), puis réessayez.` : '<br>Vérifiez la connexion puis réessayez.'), 'err');
+      return;
+    }
+    const w2 = await agyEcrire('agm_markaz/' + mk + '/blocs/_meta/' + L, { nom, cree_le: new Date().toISOString(), cree_par: agyQui() }, 15000);
+    if (!w2.ok){
+      agyMsg('✖ Le markaz a été préparé mais sa fiche n’a pas pu être enregistrée (' + esc((w2.err && (w2.err.code || w2.err.message)) || 'inconnu') + '). Réessayez.', 'err');
+      return;
+    }
+    const loc = Object.assign({}, nv, { markazInfo: DB.markazInfo, studentAuth: {} });
+    agyRawSet(agyKey(L), JSON.stringify(loc));
+    const st = agyState(); st.mk = mk; st.meta = st.meta || {}; st.meta[L] = { nom, cree_le: new Date().toISOString(), cree_par: agyQui() };
+    st.noms = st.noms || {}; st.noms[L] = nom; if (DB.markazInfo) st.info = DB.markazInfo;
+    agySaveState(st);
+    try { logAction('Markaz créé', L + ' — ' + nom); saveDB(); } catch(e){}
+    AGY_CACHE = null; AGY_PORTAIL_INFOS = null;
+    agyMsg('✅ « ' + esc(nom) + ' » est créé (markaz ' + L + ').', 'ok');
+    toast('🕌 Markaz ' + L + ' créé : ' + nom);
+    setTimeout(function(){ if (confirm('Entrer maintenant dans « ' + nom + ' » ?')) agyChoisirBloc(L); else agyBlocsPage(); }, 300);
+  } catch(e){
+    console.warn('AGM-Y création', e); agyMsg('✖ Création impossible : ' + esc((e && e.message) || e), 'err');
+  } finally { if (btn) btn.disabled = false; }
 }
 
+/** Console : état des markaz sur cet appareil. */
+window.agmBlocs = function(){
+  const st = agyState();
+  console.log('[AGM blocs] markaz ouvert :', agyActif(), '· établissement', st.mk || agyMk());
+  agyBlocsConnus().forEach(L=>console.log('   ' + L + ' — ' + agyNom(L) + (st.dirty && st.dirty[L] ? ' (modifications à envoyer)' : '') + ' · copie locale : ' + (agyRawGet(agyKey(L)) ? 'oui' : 'non') + ' · chemin ' + agyChemin(L)));
+  return st;
+};
 </script>
 </body>
 </html>
