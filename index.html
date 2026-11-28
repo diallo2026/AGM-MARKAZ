@@ -1548,7 +1548,7 @@ function pageHead(title, sub, actionsHtml){
    après un déploiement, c'est que l'ancienne version est encore en
    cache sur l'appareil.
    ===================================================================== */
-const AGM_VERSION = '2026.11.28-1';
+const AGM_VERSION = '2026.11.28-2';
 
 /** Supprime tout le cache local de l'appli et recharge la dernière version. */
 async function forcerMiseAJour(){
@@ -15578,6 +15578,11 @@ function agxSheetUnlock(){
         - « Versets par jour » est retiré du formulaire d'inscription :
           le rythme par défaut (3) s'applique et se règle comme avant
           dans l'onglet Planning.
+        - Matricule : proposé et MODIFIABLE à l'inscription (fondateur,
+          administrateur ou personne autorisée). Le format saisi par un
+          markaz est retenu (clé ajoutée matriculeFormat) et revient
+          automatiquement, dans l'ordre, aux inscriptions suivantes.
+          Sans format choisi, l'application garde son matricule d'origine.
         - Visite médicale : liste de maladies à cocher (ou « aucune
           maladie constatée »), autre maladie, centre/médecin,
           observations. Rangée dans le champ ajouté medical_visits de
@@ -16036,6 +16041,116 @@ function agyMedImprimer(id){
   printA4('Dossier médical', body, { subtitle: agySNom(s) + ' — ' + (s.matricule||''), sgLeft:"Le médecin / l'infirmier", sgRight:'Pour le markaz' });
 }
 
+/* ---------------------------------------------------------------------
+   2 bis) MATRICULE MODIFIABLE À L'INSCRIPTION — FORMAT RETENU PAR MARKAZ
+   Le matricule proposé reste celui de l'application (PREFIXE-001…) tant
+   que le markaz ne le change pas. Dès qu'il saisit un autre matricule,
+   son format est retenu dans la clé ajoutée DB.matriculeFormat :
+     { prefix, suffix, width, n, exemple, defini_le, defini_par }
+   (le numéro est le DERNIER groupe de chiffres : « NR/2026/015 » →
+   préfixe « NR/2026/ », numéro 15 sur 3 chiffres). Aux inscriptions
+   suivantes, le même format revient avec le numéro suivant, au-dessus
+   du plus grand numéro déjà donné dans ce format (élèves et archives).
+   Chaque markaz (A, B, C) garde son propre format.
+   ------------------------------------------------------------------- */
+function agyMatAnalyser(code){
+  const m = String(code||'').match(/^(.*?)(\d+)(\D*)$/);
+  return m ? { prefix: m[1], num: parseInt(m[2], 10), width: m[2].length, suffix: m[3] } : null;
+}
+function agyMatFormat(){
+  const f = DB && DB.matriculeFormat;
+  return (f && typeof f === 'object' && typeof f.prefix === 'string' && typeof f.suffix === 'string') ? f : null;
+}
+function agyReEsc(s){ return String(s).replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&'); }
+/** Tous les matricules déjà donnés (élèves actifs, archivés, et copies d'archives). */
+function agyMatTous(){
+  const out = [];
+  (DB.students||[]).forEach(s=>{ if (s && s.matricule) out.push({ code: String(s.matricule), nom: agySNom(s) }); });
+  (DB.archives||[]).forEach(a=>{ if (a && a.snapshot && a.snapshot.matricule) out.push({ code: String(a.snapshot.matricule), nom: agySNom(a.snapshot) + ' (archives)' }); });
+  return out;
+}
+/** Élève qui porte déjà ce matricule (comparaison sans tenir compte des majuscules), sinon null. */
+function agyMatPris(code){
+  const c = String(code||'').trim().toUpperCase(); if (!c) return null;
+  const x = agyMatTous().find(o => o.code.trim().toUpperCase() === c);
+  return x ? (x.nom || '—') : null;
+}
+/** Numéro suivant dans un format, sans rien enregistrer. */
+function agyMatSuivant(f){
+  const re = new RegExp('^' + agyReEsc(f.prefix) + '(\\d+)' + agyReEsc(f.suffix) + '$', 'i');
+  const pris = {};
+  let max = Number(f.n) || 0;
+  agyMatTous().forEach(o=>{ pris[o.code.trim().toUpperCase()] = true; const m = re.exec(o.code.trim()); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  let n = max, code;
+  do { n++; code = f.prefix + String(n).padStart(Math.max(1, Number(f.width)||1), '0') + f.suffix; } while (pris[code.toUpperCase()] && n < 10000000);
+  return code;
+}
+/** Matricule automatique de l'application (PREFIXE-001), calculé sans rien enregistrer. */
+function agyMatAuto(){
+  const prefix = markazPrefix(), usedNums = new Set(), usedCodes = new Set();
+  agyMatTous().forEach(o=>{ const c = o.code.toUpperCase(); usedCodes.add(c); const mt = c.match(/(\d+)\s*$/); if (mt) usedNums.add(parseInt(mt[1], 10)); });
+  let n = Math.max(Number(DB.matriculeSeq) > 0 ? Number(DB.matriculeSeq) : 0, usedNums.size ? Math.max(...usedNums) : 0), code;
+  do { n++; code = prefix + '-' + String(n).padStart(3, '0'); } while ((usedNums.has(n) || usedCodes.has(code.toUpperCase())) && n < 1000000);
+  return code;
+}
+/** Matricule proposé à l'ouverture du formulaire : format du markaz s'il en a un, sinon celui de l'application. */
+function agyMatProposer(){ const f = agyMatFormat(); return f ? agyMatSuivant(f) : agyMatAuto(); }
+/** Retient le format d'un matricule attribué (le compteur d'un même format ne redescend jamais). */
+function agyMatRetenir(code){
+  const a = agyMatAnalyser(code); if (!a) return false;
+  const f = agyMatFormat();
+  const meme = f && f.prefix.toUpperCase() === a.prefix.toUpperCase() && f.suffix.toUpperCase() === a.suffix.toUpperCase() && Number(f.width) === a.width;
+  DB.matriculeFormat = {
+    prefix: a.prefix, suffix: a.suffix, width: a.width,
+    n: meme ? Math.max(Number(f.n)||0, a.num) : a.num,
+    exemple: String(code),
+    defini_le: meme && f.defini_le ? f.defini_le : new Date().toISOString(),
+    defini_par: meme && f.defini_par ? f.defini_par : agyQui(),
+  };
+  return true;
+}
+function agyMatPeut(){ try { return stCanStatus(); } catch(e){ return false; } }
+function agyMatChampHtml(){
+  const prop = agyMatProposer(), can = agyMatPeut(), f = agyMatFormat();
+  return `<div class="fg" id="stMatWrap">
+    <label class="fl">Matricule</label>
+    <input class="fi" id="stMatricule" value="${esc(prop)}" data-prop="${esc(prop)}" maxlength="30" autocomplete="off" spellcheck="false"
+      style="font-family:'DM Mono',monospace;letter-spacing:.04em" ${can?'oninput="agyMatAide()"':'readonly'}>
+    <div id="stMatAide" style="font-size:11.5px;color:var(--muted);margin-top:4px;line-height:1.45">${can
+      ? (f ? `Format du markaz (dernier attribué : <b>${esc(f.exemple||'')}</b>) — le numéro suivant est proposé. Modifiable : un autre format saisi ici sera repris aux prochaines inscriptions.`
+           : `Proposé automatiquement — modifiable. Si vous saisissez votre propre format (ex. NR/2026/001), il sera repris automatiquement aux prochaines inscriptions, dans l'ordre.`)
+      : 'Attribué automatiquement.'}</div></div>`;
+}
+/** Aide en direct sous le champ : doublon, absence de numéro, matricule suivant. */
+function agyMatAide(){
+  const el = document.getElementById('stMatricule'), aide = document.getElementById('stMatAide');
+  if (!el || !aide) return;
+  const v = String(el.value||'').trim(), prop = el.getAttribute('data-prop') || '';
+  const pose = (txt, coul) => { aide.innerHTML = txt; aide.style.color = coul || 'var(--muted)'; };
+  if (!v) return pose('Laissé vide : le matricule proposé (<b>' + esc(prop) + '</b>) sera attribué.');
+  if (/[<>"'`\\]/.test(v)) return pose('⚠️ Caractères non autorisés : &lt; &gt; " \' ` \\', '#f87171');
+  const qui = agyMatPris(v);
+  if (qui) return pose('⚠️ Ce matricule est déjà attribué à <b>' + esc(qui) + '</b>.', '#f87171');
+  if (v === prop) return pose(agyMatFormat() ? 'Numéro suivant dans le format du markaz.' : 'Matricule proposé par l\'application.');
+  const a = agyMatAnalyser(v);
+  if (!a) return pose('Sans numéro : ce matricule est accepté, mais aucun format ne pourra être suivi automatiquement.', '#fbbf24');
+  const f = agyMatFormat();
+  const meme = f && f.prefix.toUpperCase() === a.prefix.toUpperCase() && f.suffix.toUpperCase() === a.suffix.toUpperCase() && Number(f.width) === a.width;
+  const suivant = agyMatSuivant({ prefix: a.prefix, suffix: a.suffix, width: a.width, n: meme ? Math.max(Number(f.n)||0, a.num) : a.num });
+  pose('✓ ' + (meme ? 'Même format que le markaz.' : 'Nouveau format retenu pour ce markaz.') + ' Prochaine inscription : <b>' + esc(suivant) + '</b>', '#4ade80');
+}
+(function(){
+  if (window._agyMatHooked) return; window._agyMatHooked = true;
+  const _gm = genMatricule;
+  genMatricule = function(){
+    const ov = window._agyMatOverride; window._agyMatOverride = null;
+    if (ov){ agyMatRetenir(ov); return ov; }
+    const f = agyMatFormat();
+    if (f){ const code = agyMatSuivant(f); agyMatRetenir(code); return code; }
+    return _gm.apply(this, arguments);      // aucun format choisi : fonctionnement d'origine
+  };
+})();
+
 /* Branchements sur les formulaires et la fiche de l'élève. */
 (function(){
   if (window._agyStudentHooked) return; window._agyStudentHooked = true;
@@ -16043,6 +16158,11 @@ function agyMedImprimer(id){
   openStudentForm = function(){
     const r = _osf.apply(this, arguments);
     try {
+      // Matricule proposé, modifiable par le markaz (avant le prénom et le nom).
+      if (!document.getElementById('stMatWrap')){
+        const fi = document.getElementById('stFirst'), row = fi && fi.closest('.fg2');
+        if (row) row.insertAdjacentHTML('beforebegin', agyMatChampHtml());
+      }
       agyFilInjecter('st', null);
       // « Versets par jour » retiré de l'inscription (le rythme se règle dans Planning).
       const vpd = document.getElementById('stVpd');
@@ -16059,8 +16179,22 @@ function agyMedImprimer(id){
   saveStudent = function(){
     const fil = agyFilLire('st'), med = agyMedLire('st');
     if (med && !med.vide && med.date > todayStr()){ toast('La date de la visite médicale ne peut pas être dans le futur.'); return; }
+    // Matricule : saisi par le markaz s'il diffère de la proposition.
+    const mEl = document.getElementById('stMatricule');
+    let mat = null;
+    if (mEl && agyMatPeut()){
+      const v = String(mEl.value||'').trim(), prop = mEl.getAttribute('data-prop') || '';
+      if (v && v !== prop){
+        if (/[<>"'`\\]/.test(v)){ toast('Matricule : caractères non autorisés (< > " \' ` \\).'); return; }
+        const qui = agyMatPris(v);
+        if (qui){ toast('⚠️ Le matricule ' + v + ' est déjà attribué à ' + qui + '.', 4000); return; }
+        mat = v;
+      }
+    }
     const n0 = DB.students.length;
-    const r = _ss.apply(this, arguments);
+    window._agyMatOverride = mat;
+    let r;
+    try { r = _ss.apply(this, arguments); } finally { window._agyMatOverride = null; }
     try {
       if (DB.students.length > n0){
         const s = DB.students[DB.students.length-1];
