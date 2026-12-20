@@ -13,7 +13,7 @@
    À CHAQUE LIVRAISON : incrémenter CACHE_VERSION ci-dessous, comme
    AGM_VERSION dans index.html (même numéro conseillé).
    ===================================================================== */
-const CACHE_VERSION = '2026.12.20-2';
+const CACHE_VERSION = '2026.12.20-4';
 const CACHE_APP = 'agm-app-' + CACHE_VERSION;   // fichiers de l'appli (réseau d'abord)
 const CACHE_LIB = 'agm-lib-v1';                 // bibliothèques versionnées et polices (cache d'abord)
 

@@ -1548,7 +1548,7 @@ function pageHead(title, sub, actionsHtml){
    après un déploiement, c'est que l'ancienne version est encore en
    cache sur l'appareil.
    ===================================================================== */
-const AGM_VERSION = '2026.12.20-2';
+const AGM_VERSION = '2026.12.20-4';
 
 /** Supprime tout le cache local de l'appli et recharge la dernière version. */
 async function forcerMiseAJour(){
@@ -7794,37 +7794,53 @@ function saveEditStudent(id){
 function paymentStatusOf(s){ return s.payment_status==='non_payant' ? 'non_payant' : 'payant'; }
 
 /* =====================================================================
-   MENSUALITÉ UNIFORME (20/12/2026) — réglage du fondateur
+   MENSUALITÉ UNIFORME (20/12/2026) — réglage du fondateur, PAR CATÉGORIE
    Clé AJOUTÉE DB.feeUniform :
-     { actif:bool, montant:GNF, depuis:'AAAA-MM',
-       periodes:[{ montant, depuis, jusqua }],   // périodes terminées
+     { externat:{ actif, montant, depuis:'AAAA-MM', periodes:[{ montant, depuis, jusqua }] },
+       internat:{ … même forme … },
        updated_at, updated_by }
-   • Désactivée (par défaut) : chaque élève doit la mensualité de sa fiche,
+   • L'externat et l'internat ont chacun leur réglage : ils ne sont jamais
+     uniformisés ensemble.
+   • Désactivé (par défaut) : chaque élève doit la mensualité de sa fiche,
      exactement comme avant.
-   • Activée : à partir du mois choisi, tous les élèves payants (internat et
-     externat) doivent le montant uniforme. Les graciés restent exemptés.
+   • Activé pour une catégorie : à partir du mois choisi, tous les élèves
+     payants de cette catégorie doivent le montant uniforme. Les graciés
+     restent exemptés.
    • La mensualité inscrite sur chaque fiche (monthly_fee) n'est JAMAIS
      modifiée : elle est simplement remplacée dans les calculs.
    • Les périodes terminées sont gardées : désactiver ou changer le montant
      ne recalcule pas les mois déjà comptés au montant uniforme.
+   • Ancien format (un seul réglage pour tous, version 2026.12.20-1/-2) :
+     lu comme s'appliquant aux deux catégories, jusqu'au prochain
+     enregistrement qui le range par catégorie sans rien perdre.
    ===================================================================== */
+const AGW_CATS = ['externat', 'internat'];
+const AGW_CAT_NOM = { externat: 'Externat', internat: 'Internat' };
+function agwCat(s){ return s && s.category === 'internat' ? 'internat' : 'externat'; }
 let _agwCache = { ref: null, val: null, ok: false };
-function agwCfg(){
-  const u = (typeof DB !== 'undefined' && DB && DB.feeUniform && typeof DB.feeUniform === 'object') ? DB.feeUniform : null;
-  if (_agwCache.ok && _agwCache.ref === u) return _agwCache.val;
-  const x = u || {};
+function agwNorm(x){
+  x = (x && typeof x === 'object') ? x : {};
   const okYM = v => /^\d{4}-\d{2}$/.test(String(v||''));
   const raw = Array.isArray(x.periodes) ? x.periodes : ((x.periodes && typeof x.periodes === 'object') ? Object.values(x.periodes) : []);
   const periodes = raw.filter(p => p && okYM(p.depuis) && okYM(p.jusqua) && String(p.jusqua) >= String(p.depuis) && Number(p.montant) > 0)
     .map(p => ({ montant: Number(p.montant), depuis: String(p.depuis), jusqua: String(p.jusqua) }));
   const montant = Number(x.montant) || 0;
-  const val = { actif: x.actif === true && montant > 0 && okYM(x.depuis), montant, depuis: okYM(x.depuis) ? String(x.depuis) : '', periodes };
+  return { actif: x.actif === true && montant > 0 && okYM(x.depuis), montant, depuis: okYM(x.depuis) ? String(x.depuis) : '', periodes };
+}
+/** Réglages des deux catégories : { externat:{…}, internat:{…} }. */
+function agwCfgAll(){
+  const u = (typeof DB !== 'undefined' && DB && DB.feeUniform && typeof DB.feeUniform === 'object') ? DB.feeUniform : null;
+  if (_agwCache.ok && _agwCache.ref === u) return _agwCache.val;
+  const val = (u && (u.externat || u.internat))
+    ? { externat: agwNorm(u.externat), internat: agwNorm(u.internat) }
+    : { externat: agwNorm(u), internat: agwNorm(u) };          // ancien format : valable pour les deux
   _agwCache = { ref: u, val, ok: true };
   return val;
 }
-/** Montant uniforme applicable au mois « AAAA-MM » (0 si aucun). */
-function agwUniformFor(ym){
-  const c = agwCfg();
+function agwCfg(cat){ return agwCfgAll()[cat === 'internat' ? 'internat' : 'externat']; }
+/** Montant uniforme de la catégorie au mois « AAAA-MM » (0 si aucun). */
+function agwUniformFor(ym, cat){
+  const c = agwCfg(cat);
   if (c.actif && ym >= c.depuis) return c.montant;
   for (let i = c.periodes.length - 1; i >= 0; i--){
     const p = c.periodes[i];
@@ -7837,7 +7853,7 @@ function agwFee(s, ym){
   if (!s) return 0;
   const base = Number(s.monthly_fee) || 0;
   if (paymentStatusOf(s) !== 'payant') return base;
-  const u = agwUniformFor(/^\d{4}-\d{2}$/.test(String(ym||'')) ? String(ym) : nTodayYM());
+  const u = agwUniformFor(/^\d{4}-\d{2}$/.test(String(ym||'')) ? String(ym) : nTodayYM(), agwCat(s));
   return u > 0 ? u : base;
 }
 /** Vrai si l'élève peut devoir une mensualité sur au moins un mois. */
@@ -7845,7 +7861,7 @@ function agwMayCharge(s){
   if (!s) return false;
   if ((Number(s.monthly_fee) || 0) > 0) return true;
   if (paymentStatusOf(s) !== 'payant') return false;
-  const c = agwCfg();
+  const c = agwCfg(agwCat(s));
   return c.actif || c.periodes.length > 0;
 }
 /** Mois de référence d'une année pour l'affichage (mois en cours, sinon décembre ou janvier). */
@@ -7859,18 +7875,87 @@ function agwFeeDetail(s, ms){
   const list = (ms && ms.length) ? ms : [nTodayYM()];
   const fees = list.map(ym => agwFee(s, ym));
   if (fees.every(f => f === fees[0])){
-    const uni = paymentStatusOf(s) === 'payant' && list.every(ym => agwUniformFor(ym) > 0);
-    return (uni ? 'Mensualité uniforme : ' : 'Mensualité enregistrée : ') + fmtGNF(fees[0]) + ' × ' + ((ms && ms.length) || 0) + ' mois';
+    const uni = paymentStatusOf(s) === 'payant' && list.every(ym => agwUniformFor(ym, agwCat(s)) > 0);
+    return (uni ? 'Mensualité uniforme (' + AGW_CAT_NOM[agwCat(s)].toLowerCase() + ') : ' : 'Mensualité enregistrée : ') + fmtGNF(fees[0]) + ' × ' + ((ms && ms.length) || 0) + ' mois';
   }
   const g = [];
   fees.forEach(f => { const last = g[g.length - 1]; if (last && last.f === f) last.n++; else g.push({ f, n: 1 }); });
   return 'Mensualités : ' + g.map(x => fmtGNF(x.f) + ' × ' + x.n + ' mois').join(' + ');
 }
-/** Rappel affiché sous le champ « Mensualité » des fiches élève quand l'uniformisation est active. */
+/** Rappel affiché sous le champ « Mensualité » des fiches élève quand une uniformisation est active. */
 function agwFormHint(){
-  const c = agwCfg(); if (!c.actif) return '';
-  return `<div style="font-size:11px;margin-top:4px;color:var(--gold-light)">🟰 Mensualité uniforme active : ${esc(fmtGNF(c.montant))} pour tous les élèves payants depuis ${esc(monthYearLabel(c.depuis))}. Le montant ci-dessus reste la mensualité propre de l’élève (reprise si le fondateur désactive l’uniformisation).</div>`;
+  const all = agwCfgAll(), act = AGW_CATS.filter(k => all[k].actif);
+  if (!act.length) return '';
+  return `<div style="font-size:11px;margin-top:4px;color:var(--gold-light)">🟰 Mensualité uniforme active — ${act.map(k => esc(AGW_CAT_NOM[k] + ' : ' + fmtGNF(all[k].montant) + ' depuis ' + monthYearLabel(all[k].depuis))).join(' · ')}. Le montant ci-dessus reste la mensualité propre de l’élève (reprise si le fondateur désactive l’uniformisation).</div>`;
 }
+
+/* =====================================================================
+   CARTES DE PAIEMENT DE LA NOUVELLE ANNÉE (20/12/2026) — réglages du fondateur
+   Clé AJOUTÉE DB.carteRules : { sansArrieres:bool, mentionArrieres:bool, updated_at, updated_by }
+   • sansArrieres : la carte d'une année (carte imprimée, carte à l'écran,
+     fiche du tuteur) ne compte que cette année ; les arriérés des années
+     précédentes n'y entrent pas.
+   • mentionArrieres (seulement avec sansArrieres) : un encadré rouge
+     rappelle ces arriérés sur la nouvelle carte.
+   Désactivés (par défaut) : cartes et fiches comme avant. Les dettes, les
+   rappels et les bilans gardent toujours tous les arriérés.
+   ===================================================================== */
+function agcRegles(){
+  const r = (typeof DB !== 'undefined' && DB && DB.carteRules && typeof DB.carteRules === 'object') ? DB.carteRules : {};
+  const sans = r.sansArrieres === true;
+  return { sansArrieres: sans, mentionArrieres: sans && r.mentionArrieres === true };
+}
+/** Arriérés de l'élève antérieurs à l'année Y (à ce jour) : scolarité + achats à crédit. */
+function agcArrieres(s, Y){
+  const y0 = String(Y) + '-01', d0 = String(Y) + '-01-01';
+  let led = [], ach = [];
+  try { if (s && paymentStatusOf(s) === 'payant') led = studentDebtLedger(s.id); } catch(e){}
+  try { ach = achDebtInfo(s.id).lines.filter(l => String(l.date||'') < d0); } catch(e){}
+  const mois = led.filter(m => String(m.ym) < y0 && m.balance > 0);
+  const sco = mois.reduce((a,m) => a + m.balance, 0), achT = ach.reduce((a,l) => a + l.due, 0);
+  return { mois, sco: Math.round(sco), achLines: ach, ach: Math.round(achT), total: Math.round(sco + achT) };
+}
+/** « Septembre 2026, Octobre 2026, … (+3) » */
+function agcMoisTexte(mois, max){
+  const n = max || 6, l = mois.map(m => m.label || monthYearLabel(m.ym));
+  return l.length > n ? l.slice(0, n).join(', ') + ', … (+' + (l.length - n) + ')' : l.join(', ');
+}
+/** Encadré des arriérés pour la carte imprimée (vide si rien à mentionner). */
+function agcCarteBoxHtml(s, Y){
+  if (!agcRegles().mentionArrieres) return '';
+  const a = agcArrieres(s, Y); if (a.total <= 0) return '';
+  return `<div class="arr"><b>ARRIÉRÉS ANTÉRIEURS À ${esc(String(Y))}</b> (à ce jour) — ${a.mois.length ? a.mois.length + ' mois : ' + esc(agcMoisTexte(a.mois, 5)) : ''}${a.ach > 0 ? (a.mois.length ? ' · ' : '') + 'achats à crédit : ' + esc(fmtGNF(a.ach)) : ''} → <b>Total : ${esc(fmtGNF(a.total))}</b></div>`;
+}
+/** Encadré des arriérés dans la carte à l'écran. */
+function agcModalBoxHtml(s, Y){
+  if (!agcRegles().mentionArrieres) return '';
+  const a = agcArrieres(s, Y); if (a.total <= 0) return '';
+  return `<div style="border:2px solid #dc2626;border-radius:10px;padding:9px 11px;margin-top:10px;font-size:12.5px;background:rgba(220,38,38,.07)">
+    <div style="font-weight:800;color:#dc2626">⚠️ Arriérés antérieurs à ${esc(String(Y))} (à ce jour)</div>
+    ${a.mois.map(m => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px"><span>${esc(m.label || monthYearLabel(m.ym))}</span><b>${esc(fmtGNF(m.balance))}</b></div>`).join('')}
+    ${a.ach > 0 ? `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px"><span>Achats à crédit (${a.achLines.length})</span><b>${esc(fmtGNF(a.ach))}</b></div>` : ''}
+    <div style="display:flex;justify-content:space-between;gap:8px;font-weight:800;color:#dc2626;border-top:1px dashed rgba(220,38,38,.4);margin-top:4px;padding-top:4px"><span>Total des arriérés</span><span>${esc(fmtGNF(a.total))}</span></div>
+    <div style="font-size:11px;font-style:italic;color:#dc2626">${esc(nombreEnLettres(a.total))} francs guinéens</div></div>`;
+}
+/** Petite mention dans la liste des cartes. */
+function agcListeBadge(s, Y){
+  if (!agcRegles().mentionArrieres) return '';
+  const a = agcArrieres(s, Y); if (a.total <= 0) return '';
+  return `<div style="margin-top:6px;font-size:11.5px;color:#dc2626;font-weight:700">⚠️ Arriérés avant ${esc(String(Y))} : ${esc(fmtGNF(a.total))}${a.mois.length ? ' (' + a.mois.length + ' mois)' : ''}</div>`;
+}
+/** Encadré des arriérés de tous les enfants, sur la fiche du tuteur. */
+function agcFicheBoxHtml(g, Y){
+  if (!agcRegles().mentionArrieres || !g) return '';
+  const rows = (g.kids || []).map(s => ({ s, a: agcArrieres(s, Y) })).filter(r => r.a.total > 0);
+  if (!rows.length) return '';
+  const tot = rows.reduce((x,r) => x + r.a.total, 0);
+  return `<div class="sec" style="color:#b91c1c">Arriérés antérieurs à ${esc(String(Y))} (à ce jour)</div>
+    <table><thead><tr><th>Élève</th><th>Mois impayés</th><th>Scolarité</th><th>Achats</th><th>Total</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td><b>${esc((r.s.first_name||'') + ' ' + (r.s.last_name||''))}</b></td><td style="font-size:8pt">${esc(agcMoisTexte(r.a.mois, 12)) || '—'}</td><td class="r">${r.a.sco ? esc(fmtGNF(r.a.sco)) : '—'}</td><td class="r">${r.a.ach ? esc(fmtGNF(r.a.ach)) : '—'}</td><td class="r"><b style="color:#b91c1c">${esc(fmtGNF(r.a.total))}</b></td></tr>`).join('')}
+    </tbody><tfoot><tr><td colspan="4"><b>TOTAL DES ARRIÉRÉS</b></td><td class="r"><b style="color:#b91c1c">${esc(fmtGNF(tot))}</b></td></tr></tfoot></table>
+    <div class="amt" style="border-color:#dc2626;color:#b91c1c">Arriérés antérieurs à ${esc(String(Y))} : <b>${esc(fmtGNF(tot))}</b> <i>(${esc(nombreEnLettres(Math.round(tot)))} francs guinéens)</i></div>`;
+}
+
 function paymentStatusBadgeStudent(s){
   return paymentStatusOf(s)==='payant'
     ? '<span class="badge badge-green">💰 Payant</span>'
@@ -10359,7 +10444,7 @@ function renderCartesList(){
             <div style="min-width:0"><b>${esc(s.first_name+' '+s.last_name)}</b>
               <div style="font-size:11.5px;color:var(--muted)">${esc(s.matricule||'')} · ${s.category==='internat'?'Internat':'Externat'} · ${fmtGNF(agwFee(s))}/mois${paymentStatusOf(s)!=='payant'?' · Gracié':''}</div></div>
           </div>
-          <div style="display:flex;gap:3px;margin-top:8px">${strip}</div>
+          <div style="display:flex;gap:3px;margin-top:8px">${strip}</div>${agcListeBadge(s, CARTE.year)}
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px">
             <button class="fb fb-green fb-sm" onclick="openCarteEleve('${s.id}')">💳 Ouvrir la carte</button>
             <button class="fb fb-ghost fb-sm" onclick="printCartes(['${s.id}'])">🖨️ Imprimer</button>
@@ -10385,7 +10470,9 @@ function openCarteEleve(studentId){
   const yearPaid = Object.keys(pm).filter(ym=>ym.slice(0,4)===Ys).reduce((t,ym)=>t+pm[ym],0);
   const canEd = canEditRecords();
   const pays = (DB.payments||[]).filter(p=>p.student_id===s.id && nIsTuitionPay(p, s))
-    .filter(p=> String(p.date||'').slice(0,4)===Ys || (alloc.byPay[p.id]||[]).some(x=>x.ym.slice(0,4)===Ys) || paymentMonths(p).some(ym=>String(ym).slice(0,4)===Ys) || alloc.left[p.id])
+    .filter(p=> agcRegles().sansArrieres
+      ? ((alloc.byPay[p.id]||[]).some(x=>x.ym.slice(0,4)===Ys) || paymentMonths(p).some(ym=>String(ym).slice(0,4)===Ys) || (alloc.left[p.id] && String(p.date||'').slice(0,4)===Ys))   // nouvelle carte : seulement les versements de cette année
+      : (String(p.date||'').slice(0,4)===Ys || (alloc.byPay[p.id]||[]).some(x=>x.ym.slice(0,4)===Ys) || paymentMonths(p).some(ym=>String(ym).slice(0,4)===Ys) || alloc.left[p.id]))
     .sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
   const nb = carteNbFor(s);
   const paysHtml = pays.length ? `<div class="fl" style="margin:14px 0 6px">Versements comptés sur cette carte (${pays.length}) — total ${esc(Ys)} : <b>${fmtGNF(yearPaid)}</b></div>
@@ -10416,6 +10503,7 @@ function openCarteEleve(studentId){
     <h3 style="margin-bottom:4px">💳 Carte de paiement ${CARTE.year}</h3>
     <p style="color:var(--muted);font-size:12.5px;margin-bottom:12px">${esc(s.first_name+' '+s.last_name)} · ${esc(s.matricule||'')} · ${fmtGNF(agwFee(s, agwRefYM(CARTE.year)))}/mois</p>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px">${tiles}</div>
+    ${agcModalBoxHtml(s, CARTE.year)}
     ${canPay?`<p style="font-size:11.5px;color:var(--muted);margin-top:10px">Touchez un mois non payé pour l'encaisser : le formulaire s'ouvre avec l'élève, le mois et le montant déjà remplis.</p>`:''}
     ${nb?`<div style="border:1.5px solid var(--gold);border-radius:10px;padding:9px 11px;margin-top:10px;font-size:12.5px;font-weight:800;background:rgba(212,160,60,.08)">NB : ${esc(nb)}</div>`:''}
     ${paysHtml}
@@ -10437,6 +10525,7 @@ function printCartes(ids){
     const alloc = nTuitionAlloc(s.id);
     const pm = alloc.paid;
     const nb = carteNbFor(s);
+    const arrH = agcCarteBoxHtml(s, Y);   // arriérés antérieurs (option du fondateur)
     const fee = agwFee(s, agwRefYM(Y));
     const feeAn = Array.from({length:12},(_,i)=>agwFee(s, ymOf(Y, i+1))).reduce((a,v)=>a+v,0);
     const rows = Array.from({length:12},(_,i)=>{
@@ -10450,7 +10539,7 @@ function printCartes(ids){
         <td class="ck"><span class="box">${pre && st.st==='paye'?'✓':''}</span></td>
         <td class="sig"></td></tr>`;
     }).join('');
-    return `<div class="carte${nb?' has-nb':''}">
+    return `<div class="carte${nb?' has-nb':''}${arrH?' has-arr':''}">
       <div class="band ${who==='parent'?'band-p':''}">${who==='parent'?'EXEMPLAIRE PARENT':'EXEMPLAIRE COMPTABLE'}</div>
       <div class="hd"><img src="${logo}" onerror="this.style.display='none'">
         <div><div class="nm">${esc(DB.centerName||'AGM')}</div><div class="ad">${esc(DB.centerAddress||'')}${DB.centerPhone?' · '+esc(DB.centerPhone):''}</div></div>
@@ -10469,6 +10558,7 @@ function printCartes(ids){
       </div>
       <table><thead><tr><th>Mois</th><th>Montant versé</th><th>Date</th><th>✓</th><th>Signature du comptable</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="ftr"><div>Total annuel attendu : <b>${feeAn?fmtGNF(feeAn):'—'}</b><br><br>Total versé : ………………………… GNF</div><div>Cachet du markaz</div></div>
+      ${arrH}
       ${nb?`<div class="nb"><b>NB :</b> ${esc(nb)}</div>`:''}
       <div class="nt">Carte à présenter à chaque paiement. Le comptable inscrit le montant, coche le mois et signe.</div>
     </div>`;
@@ -10514,6 +10604,10 @@ function printCartes(ids){
     .carte.has-nb td{height:8.5mm}
     .nb{font-size:7.6pt;font-weight:800;line-height:1.28;color:#111;border:1.4px solid ${P};background:#fff8e6;border-radius:2mm;padding:1.2mm 2.2mm;margin-top:1.6mm}
     .nb b{color:${P}}
+    .arr{font-size:7.2pt;line-height:1.28;color:#b91c1c;border:1.4px solid #dc2626;background:#fef2f2;border-radius:2mm;padding:1.1mm 2.2mm;margin-top:1.4mm}
+    .arr b{color:#b91c1c}
+    .carte.has-arr td{height:8.4mm}
+    .carte.has-arr.has-nb td{height:7.2mm}
     .noprint{text-align:center;padding:10px}
     .noprint button{padding:9px 16px;border:0;border-radius:7px;font-weight:700;background:${P};color:#fff;cursor:pointer}
     @media print{.noprint{display:none!important}}
@@ -14079,6 +14173,12 @@ function agxKidDue(s){
   let ledger = [], ach = { total:0, lines:[] };
   try { if (paymentStatusOf(s)==='payant') ledger = studentDebtLedger(s.id); } catch(e){}
   try { ach = achDebtInfo(s.id); } catch(e){}
+  const fy = window._agcFicheY;   // carte de la nouvelle année « sans arriérés » : seulement cette année
+  if (fy){
+    ledger = ledger.filter(m=>String(m.ym).slice(0,4)===String(fy));
+    const al = (ach.lines||[]).filter(l=>String(l.date||'').slice(0,4)===String(fy));
+    ach = { total: al.reduce((a,l)=>a+l.due,0), lines: al };
+  }
   const unpaid = ledger.filter(m=>m.balance > 0);
   const sco = unpaid.reduce((a,m)=>a+m.balance,0);
   return { ledger, unpaid, sco, ach: ach.total, total: sco + ach.total };
@@ -14208,10 +14308,11 @@ function agxPrintTutorFiche(keys){
       <div class="tt">FICHE DE PAIEMENT DU TUTEUR</div>
       <div class="box"><div><span>Tuteur</span><b>${esc(g.name||'—')}</b></div><div><span>Téléphone</span><b>${esc(g.phone||'—')}</b></div>
         <div><span>Enfants au markaz</span><b>${g.kids.length}</b></div><div><span>Mensualité totale du foyer</span><b>${fmtGNF(t.fees)}</b></div></div>
-      <div class="sec">Enfants sous sa tutelle et montants dus (arrêtés au ${nDateFr(new Date())})</div>
+      <div class="sec">Enfants sous sa tutelle et montants dus${window._agcFicheY?' pour '+Y:''} (arrêtés au ${nDateFr(new Date())})</div>
       <table><thead><tr><th style="width:12mm"></th><th>Élève</th><th>Mensualité</th><th>Mois impayés</th><th>Scolarité due</th><th>Achats</th><th>Total dû</th></tr></thead>
       <tbody>${kids}</tbody><tfoot><tr><td></td><td colspan="3"><b>TOTAL DU FOYER</b></td><td class="r"><b>${fmtGNF(t.sco)}</b></td><td class="r"><b>${t.ach?fmtGNF(t.ach):'—'}</b></td><td class="r"><b style="color:#b91c1c">${fmtGNF(t.total)}</b></td></tr></tfoot></table>
       <div class="amt">${t.total>0?`Montant total dû par le tuteur : <b>${fmtGNF(t.total)}</b> <i>(${esc(nombreEnLettres(Math.round(t.total)))} francs guinéens)</i>`:`<b style="color:#15803d">Tous les enfants de ce tuteur sont à jour.</b>`}</div>
+      ${agcFicheBoxHtml(g, Y)}
       <div class="sec">Suivi mensuel ${Y} — tous les enfants</div>
       <table class="gr"><thead><tr><th>Mois</th>${g.kids.map(s=>`<th>${esc(s.first_name)}</th>`).join('')}<th>Attendu</th><th>Visa</th></tr></thead><tbody>${grid}</tbody></table>
       <div class="sgs"><div class="agx-sgb"><div class="agx-sgl">Le tuteur</div><div class="agx-sga"></div><div class="agx-sgn">${esc(g.name||'')}</div></div>
@@ -17704,21 +17805,25 @@ function agzPeriode(p){ return (p && p.period === 'trimestre' && p.trimestres_la
 })();
 </script>
 <!-- =====================================================================
-     ███  MODULE W — MENSUALITÉ UNIFORME POUR TOUS LES ÉLÈVES (20/12/2026)
+     ███  MODULE W — MENSUALITÉ UNIFORME, EXTERNAT ET INTERNAT SÉPARÉS
+                                                            (20/12/2026)
      ---------------------------------------------------------------------
      Réglage du fondateur, rangé dans la clé AJOUTÉE DB.feeUniform
      (calculs : agwCfg / agwFee dans le script principal).
+     L'externat et l'internat ont chacun leur montant, leur mois de départ
+     et leur historique : ils ne sont jamais uniformisés ensemble.
      Désactivé (par défaut), chaque élève paie la mensualité de sa fiche,
-     comme avant. Activé, le montant saisi devient la mensualité de TOUS
-     les élèves payants à partir du mois choisi : dettes, cartes, reçus,
-     montant suggéré, montant fixe, paiement par tuteur et rappels
-     WhatsApp suivent ce montant. Les fiches des élèves ne sont pas
-     modifiées ; les élèves graciés restent exemptés.
+     comme avant. Activé pour une catégorie, le montant saisi devient la
+     mensualité de tous les élèves payants de cette catégorie à partir du
+     mois choisi : dettes, cartes, reçus, montant suggéré, montant fixe,
+     paiement par tuteur et rappels WhatsApp suivent ce montant. Les
+     fiches des élèves ne sont pas modifiées ; les graciés restent exemptés.
      Changer le montant ou désactiver garde les mois déjà écoulés au
      montant uniforme (périodes terminées conservées).
      ===================================================================== -->
 <script>
 const AGW_MOIS = ['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
+let AGW_SEL = 'externat';
 function agwPrevYM(ym){
   let y = Number(String(ym).slice(0,4)), m = Number(String(ym).slice(5,7)) - 1;
   if (m < 1){ m = 12; y--; }
@@ -17726,31 +17831,39 @@ function agwPrevYM(ym){
 }
 /** « le mois de X » ou « les mois de X à Y ». */
 function agwPlage(a, b){ return a === b ? 'le mois de ' + monthYearLabel(a) + ' reste compté' : 'les mois de ' + monthYearLabel(a) + ' à ' + monthYearLabel(b) + ' restent comptés'; }
-function agwElevesPayants(){
-  return (DB.students||[]).filter(s=>s && s.status!=='non_actif' && paymentStatusOf(s)==='payant');
+function agwElevesPayants(cat){
+  return (DB.students||[]).filter(s=>s && s.status!=='non_actif' && paymentStatusOf(s)==='payant' && agwCat(s)===cat);
+}
+function agwCopie(c){ return { actif: c.actif, montant: c.montant, depuis: c.depuis, periodes: c.periodes.map(p=>Object.assign({}, p)) }; }
+function agwEtatLigne(k){
+  const c = agwCfg(k), ic = k === 'internat' ? '🏠' : '🚶';
+  return c.actif
+    ? `<div>✅ ${ic} <b>${AGW_CAT_NOM[k]}</b> : <b>${esc(fmtGNF(c.montant))}</b> par mois depuis <b>${esc(monthYearLabel(c.depuis))}</b></div>`
+    : `<div style="color:var(--muted)">⏸ ${ic} <b>${AGW_CAT_NOM[k]}</b> : désactivé — mensualité de chaque fiche</div>`;
 }
 function agwCardHtml(){
-  const c = agwCfg(), can = isFondateur(), dis = can ? '' : 'disabled';
+  const k = AGW_SEL, nom = AGW_CAT_NOM[k], nomMin = nom.toLowerCase(), autre = AGW_CAT_NOM[k === 'internat' ? 'externat' : 'internat'].toLowerCase();
+  const c = agwCfg(k), can = isFondateur(), dis = can ? '' : 'disabled';
   const ref = c.actif ? c.depuis : nTodayYM();
   const ry = Number(ref.slice(0,4)), rm = Number(ref.slice(5,7));
   const cy = new Date().getFullYear(), ys = [];
   for (let y = Math.min(cy - 2, ry); y <= Math.max(cy + 2, ry); y++) ys.push(y);
-  const etat = c.actif
-    ? `<div style="font-size:12px;margin:0 0 10px;padding:7px 10px;border-radius:9px;background:rgba(21,128,61,.12);border:1px solid var(--brand)">✅ Actif : <b>${esc(fmtGNF(c.montant))}</b> par mois pour tous les élèves payants depuis <b>${esc(monthYearLabel(c.depuis))}</b>.</div>`
-    : `<div style="font-size:12px;margin:0 0 10px;color:var(--muted)">⏸ Désactivé : chaque élève paie la mensualité inscrite sur sa fiche.</div>`;
   const hist = c.periodes.length
-    ? `<div style="font-size:11.5px;margin-top:10px;color:var(--muted)"><b>Périodes passées au montant uniforme :</b>${c.periodes.slice().reverse().map(p=>`<div>• ${esc(monthYearLabel(p.depuis))} → ${esc(monthYearLabel(p.jusqua))} : ${esc(fmtGNF(p.montant))}</div>`).join('')}</div>`
+    ? `<div style="font-size:11.5px;margin-top:10px;color:var(--muted)"><b>${nom} — périodes passées au montant uniforme :</b>${c.periodes.slice().reverse().map(p=>`<div>• ${esc(monthYearLabel(p.depuis))} → ${esc(monthYearLabel(p.jusqua))} : ${esc(fmtGNF(p.montant))}</div>`).join('')}</div>`
     : '';
+  const seg = AGW_CATS.map(x=>`<button type="button" class="fb fb-sm ${x===k?'fb-gold':'fb-ghost'}" style="flex:1" onclick="agwChoisirCat('${x}')">${x==='internat'?'🏠':'🚶'} ${AGW_CAT_NOM[x]}</button>`).join('');
   return `<div class="card" id="agwCard" style="margin-bottom:16px;border-left:4px solid var(--brand)">
-    <b>🟰 Mensualité uniforme pour tous les élèves</b>
-    <div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Réglage du fondateur. Désactivé, les paiements fonctionnent exactement comme avant.</div>
-    ${etat}
+    <b>🟰 Mensualité uniforme — externat et internat séparés</b>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Réglage du fondateur. Chaque catégorie a son propre montant : l’externat et l’internat ne sont jamais uniformisés ensemble. Désactivé, les paiements fonctionnent exactement comme avant.</div>
+    <div style="font-size:12px;margin:0 0 10px;padding:7px 10px;border-radius:9px;border:1px solid var(--line);display:flex;flex-direction:column;gap:3px">${agwEtatLigne('externat')}${agwEtatLigne('internat')}</div>
+    <div style="font-size:11.5px;font-weight:700;margin-bottom:5px">Catégorie à régler :</div>
+    <div style="display:flex;gap:6px;margin-bottom:10px">${seg}</div>
     <label style="display:flex;gap:10px;align-items:flex-start;border:2px solid ${c.actif?'var(--brand)':'var(--line)'};border-radius:12px;padding:10px 12px;margin-bottom:10px;cursor:${can?'pointer':'default'}">
       <input type="checkbox" id="agwOn" ${c.actif?'checked':''} ${dis} style="margin-top:3px;width:18px;height:18px;flex:0 0 auto" onchange="agwApercu()">
-      <span style="flex:1"><b>Appliquer le même montant à tous les élèves</b>
-        <span style="display:block;font-size:11.5px;color:var(--muted);margin-top:2px">Tous les élèves payants (internat et externat) doivent ce montant chaque mois. Les élèves graciés restent exemptés. La mensualité inscrite sur chaque fiche n’est pas modifiée : en désactivant, chaque élève retrouve son propre montant.</span></span></label>
+      <span style="flex:1"><b>Même montant pour tous les élèves de l’${nomMin}</b>
+        <span style="display:block;font-size:11.5px;color:var(--muted);margin-top:2px">Seuls les élèves payants de l’${nomMin} sont concernés ; l’${autre} garde son propre réglage. Les élèves graciés restent exemptés. La mensualité inscrite sur chaque fiche n’est pas modifiée : en désactivant, chaque élève retrouve son propre montant.</span></span></label>
     <div class="fg2">
-      <div class="fg" style="margin-bottom:8px"><label class="fl">Montant uniforme par mois (GNF)</label>
+      <div class="fg" style="margin-bottom:8px"><label class="fl">Montant uniforme ${nomMin} par mois (GNF)</label>
         <input class="fi" type="number" id="agwMt" min="0" step="500" inputmode="numeric" placeholder="ex. 50000" value="${c.montant||''}" ${dis} oninput="agwApercu()"></div>
       <div class="fg" style="margin-bottom:8px"><label class="fl" id="agwMoisLbl">Appliqué à partir de</label>
         <div style="display:flex;gap:6px">
@@ -17759,9 +17872,14 @@ function agwCardHtml(){
         </div></div>
     </div>
     <div id="agwApercu" style="font-size:11.5px;margin-bottom:10px"></div>
-    ${can ? `<button class="fb fb-gold fb-sm" onclick="agwEnregistrer()">💾 Enregistrer la mensualité uniforme</button>` : '<div style="font-size:11.5px;color:var(--muted)">Seul le fondateur peut modifier ce réglage.</div>'}
+    ${can ? `<button class="fb fb-gold fb-sm" id="agwSave" onclick="agwEnregistrer()">💾 Enregistrer pour l’${nomMin}</button>` : '<div style="font-size:11.5px;color:var(--muted)">Seul le fondateur peut modifier ce réglage.</div>'}
     ${hist}
   </div>`;
+}
+function agwChoisirCat(k){
+  AGW_SEL = k === 'internat' ? 'internat' : 'externat';
+  const el = document.getElementById('agwCard');
+  if (el){ el.outerHTML = agwCardHtml(); agwApercu(); }
 }
 function agwLireFormulaire(){
   const on = !!(document.getElementById('agwOn')||{}).checked;
@@ -17772,29 +17890,31 @@ function agwLireFormulaire(){
 }
 function agwApercu(){
   const el = document.getElementById('agwApercu'); if (!el) return;
-  const c = agwCfg(), f = agwLireFormulaire(), cur = nTodayYM();
+  const k = AGW_SEL, nomMin = AGW_CAT_NOM[k].toLowerCase();
+  const c = agwCfg(k), f = agwLireFormulaire(), cur = nTodayYM();
   const lbl = document.getElementById('agwMoisLbl');
   if (lbl) lbl.textContent = (!f.on && c.actif) ? 'Montants individuels repris à partir de' : 'Appliqué à partir de';
-  const L = agwElevesPayants();
+  const L = agwElevesPayants(k);
   let h = '';
   if (f.on){
     if (!(f.mt > 0)) h = '<span style="color:#b45309">Saisissez le montant uniforme.</span>';
     else {
       const diff = L.filter(s=>(Number(s.monthly_fee)||0) !== f.mt).length;
-      h = `👥 <b>${L.length}</b> élève(s) payant(s) concerné(s) : <b>${esc(fmtGNF(f.mt))}</b> par mois à partir de <b>${esc(monthYearLabel(f.ym))}</b>`
+      h = `👥 <b>${L.length}</b> élève(s) payant(s) de l’${nomMin} concerné(s) : <b>${esc(fmtGNF(f.mt))}</b> par mois à partir de <b>${esc(monthYearLabel(f.ym))}</b>`
         + (diff ? ` — ${diff} d’entre eux ont aujourd’hui une autre mensualité sur leur fiche.` : '.');
       if (f.ym < cur) h += `<div style="color:#b45309;margin-top:3px">⚠️ Mois déjà passé : les mois depuis ${esc(monthYearLabel(f.ym))} seront recalculés à ce montant (des restes à payer peuvent apparaître).</div>`;
     }
   } else if (c.actif){
     h = f.ym > c.depuis
-      ? `↩️ À partir de <b>${esc(monthYearLabel(f.ym))}</b>, chaque élève retrouvera la mensualité de sa fiche ; ${esc(agwPlage(c.depuis, agwPrevYM(f.ym)))} à ${esc(fmtGNF(c.montant))}.`
-      : `↩️ Le montant uniforme est retiré dès ${esc(monthYearLabel(c.depuis))} : chaque élève est recalculé avec la mensualité de sa fiche, comme si l’uniformisation n’avait jamais été appliquée.`;
+      ? `↩️ À partir de <b>${esc(monthYearLabel(f.ym))}</b>, chaque élève de l’${nomMin} retrouvera la mensualité de sa fiche ; ${esc(agwPlage(c.depuis, agwPrevYM(f.ym)))} à ${esc(fmtGNF(c.montant))}.`
+      : `↩️ Le montant uniforme de l’${nomMin} est retiré dès ${esc(monthYearLabel(c.depuis))} : chaque élève est recalculé avec la mensualité de sa fiche, comme si l’uniformisation n’avait jamais été appliquée.`;
   }
   el.innerHTML = h;
 }
 function agwEnregistrer(){
   if (!isFondateur()){ toast('⛔ Réservé au fondateur.'); return; }
-  const f = agwLireFormulaire(), avant = agwCfg();
+  const k = AGW_SEL, nom = AGW_CAT_NOM[k], nomMin = nom.toLowerCase();
+  const f = agwLireFormulaire(), all = agwCfgAll(), avant = all[k];
   const periodes = avant.periodes.map(p=>Object.assign({}, p));
   // Ferme la période en cours (montant uniforme gardé jusqu'au mois « fin » inclus).
   const fermer = fin => { if (avant.actif && fin >= avant.depuis) periodes.push({ montant: avant.montant, depuis: avant.depuis, jusqua: fin }); };
@@ -17802,27 +17922,30 @@ function agwEnregistrer(){
   if (f.on){
     if (!(f.mt > 0)){ toast('Saisissez le montant uniforme (ex. 50000).'); return; }
     if (avant.actif && avant.montant === f.mt && avant.depuis === f.ym){ toast('Aucun changement.'); return; }
-    msg = 'Tous les élèves payants (' + agwElevesPayants().length + ') devront ' + fmtGNF(f.mt) + ' par mois à partir de ' + monthYearLabel(f.ym) + '.'
-      + '\nLes élèves graciés restent exemptés. Les fiches des élèves ne sont pas modifiées.'
+    msg = nom.toUpperCase() + ' : tous les élèves payants de l’' + nomMin + ' (' + agwElevesPayants(k).length + ') devront ' + fmtGNF(f.mt) + ' par mois à partir de ' + monthYearLabel(f.ym) + '.'
+      + '\nL’autre catégorie n’est pas touchée. Les élèves graciés restent exemptés. Les fiches des élèves ne sont pas modifiées.'
       + (f.ym < nTodayYM() ? '\n\n⚠️ Ce mois est déjà passé : les mois depuis ' + monthYearLabel(f.ym) + ' seront recalculés à ce montant.' : '')
       + '\n\nConfirmer ?';
-    journal = 'Activée : ' + fmtGNF(f.mt) + ' / mois à partir de ' + monthYearLabel(f.ym);
+    journal = nom + ' — activée : ' + fmtGNF(f.mt) + ' / mois à partir de ' + monthYearLabel(f.ym);
   } else {
-    if (!avant.actif){ toast('La mensualité uniforme est déjà désactivée.'); return; }
-    msg = 'Chaque élève retrouvera la mensualité de sa fiche à partir de ' + monthYearLabel(f.ym) + '.'
+    if (!avant.actif){ toast('La mensualité uniforme de l’' + nomMin + ' est déjà désactivée.'); return; }
+    msg = nom.toUpperCase() + ' : chaque élève de l’' + nomMin + ' retrouvera la mensualité de sa fiche à partir de ' + monthYearLabel(f.ym) + '.'
       + (f.ym > avant.depuis ? '\n' + (s => s.charAt(0).toUpperCase() + s.slice(1))(agwPlage(avant.depuis, agwPrevYM(f.ym))) + ' à ' + fmtGNF(avant.montant) + '.' : '')
       + '\n\nConfirmer ?';
-    journal = 'Désactivée : montants individuels repris à partir de ' + monthYearLabel(f.ym);
+    journal = nom + ' — désactivée : montants individuels repris à partir de ' + monthYearLabel(f.ym);
   }
   if (!confirm(msg)) return;
   // Changement ou arrêt : les mois déjà écoulés gardent le montant uniforme qui leur a été appliqué.
   if (f.ym > avant.depuis) fermer(agwPrevYM(f.ym));
-  DB.feeUniform = f.on
-    ? { actif: true, montant: f.mt, depuis: f.ym, periodes, updated_at: Date.now(), updated_by: agyQui() }
-    : { actif: false, montant: avant.montant, depuis: '', periodes, updated_at: Date.now(), updated_by: agyQui() };
+  const nouv = f.on ? { actif: true, montant: f.mt, depuis: f.ym, periodes } : { actif: false, montant: avant.montant, depuis: '', periodes };
+  DB.feeUniform = {
+    externat: k === 'externat' ? nouv : agwCopie(all.externat),
+    internat: k === 'internat' ? nouv : agwCopie(all.internat),
+    updated_at: Date.now(), updated_by: agyQui()
+  };
   saveDB();
   try { logAction('Mensualité uniforme', journal + (avant.actif ? ' (avant : ' + fmtGNF(avant.montant) + ' depuis ' + monthYearLabel(avant.depuis) + ')' : ' (avant : désactivée)')); } catch(e){}
-  toast(f.on ? '🟰 Mensualité uniforme enregistrée : ' + fmtGNF(f.mt) + ' / mois.' : '↩️ Mensualité uniforme désactivée.', 3500);
+  toast(f.on ? '🟰 ' + nom + ' : ' + fmtGNF(f.mt) + ' / mois enregistré.' : '↩️ ' + nom + ' : mensualité uniforme désactivée.', 3500);
   renderSettings();
 }
 (function(){
@@ -18195,6 +18318,243 @@ function agvDaListe(){ if (_agvPdaOrig) return _agvPdaOrig(null); }
   printDepotsAchats = function(studentId){
     if (studentId) return _agvPdaOrig.apply(this, arguments);   // situation d'un élève : inchangée
     return agvOpenDaChoix();
+  };
+})();
+</script>
+<!-- =====================================================================
+     ███  MODULE C — CARTES DE PAIEMENT DE LA NOUVELLE ANNÉE (20/12/2026)
+     ---------------------------------------------------------------------
+     Réglages du fondateur, rangés dans la clé AJOUTÉE DB.carteRules
+     (lecture : agcRegles / agcArrieres dans le script principal).
+     1. « Nouvelle carte sans les arriérés » : la carte d'une année ne
+        compte que cette année. La fiche du tuteur (page Cartes de
+        paiement) ne compte que les mois dus de l'année de la carte et les
+        achats à crédit de cette année ; la carte à l'écran ne liste plus
+        les versements de l'année qui ont réglé d'anciens arriérés.
+     2. « Mentionner les arriérés sur la nouvelle carte » (avec l'option 1)
+        : encadré rouge des arriérés antérieurs à l'année de la carte sur
+        la carte imprimée, la carte à l'écran, la liste des cartes et la
+        fiche du tuteur.
+     Désactivés (par défaut) : tout fonctionne comme avant. Les dettes, les
+     rappels WhatsApp et les bilans gardent toujours tous les arriérés :
+     rien n'est effacé ni modifié dans la base.
+     ===================================================================== -->
+<script>
+function agcCardHtml(){
+  const R = agcRegles();
+  const can = isFondateur(), dis = can ? '' : 'disabled';
+  const ligne = (id, on, ic, t, d, extra) => `<label style="display:flex;gap:10px;align-items:flex-start;border:2px solid ${on?'var(--brand)':'var(--line)'};border-radius:12px;padding:10px 12px;margin-bottom:10px;cursor:${can?'pointer':'default'}">
+      <input type="checkbox" id="${id}" ${on?'checked':''} ${dis} ${extra||''} style="margin-top:3px;width:18px;height:18px;flex:0 0 auto" onchange="agcMaj()">
+      <span style="flex:1"><b>${ic} ${t}</b><span style="display:block;font-size:11.5px;color:var(--muted);margin-top:2px">${d}</span></span></label>`;
+  return `<div class="card" id="agcCard" style="margin-bottom:16px;border-left:4px solid var(--gold)">
+    <b>💳 Cartes de paiement de la nouvelle année</b>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0 12px">Réglages du fondateur. Désactivés, les cartes et les fiches tuteur fonctionnent exactement comme avant. Les dettes, les rappels et les bilans gardent toujours tous les arriérés : rien n’est effacé.</div>
+    ${ligne('agcSans', R.sansArrieres, '🆕', 'Générer les cartes sans les arriérés',
+      'La carte d’une année ne compte que cette année : la fiche du tuteur ne reprend que les mois dus de l’année de la carte et les achats à crédit de cette année, et la carte à l’écran ne liste plus les versements de l’année qui ont réglé d’anciens arriérés.')}
+    ${ligne('agcMention', R.mentionArrieres, '📌', 'Mentionner les arriérés sur la nouvelle carte',
+      'Avec l’option précédente : un encadré rouge rappelle les mois impayés des années précédentes et les achats à crédit antérieurs, avec leur total, sur la carte imprimée, la carte à l’écran, la liste des cartes et la fiche du tuteur.',
+      R.sansArrieres ? '' : 'disabled')}
+    ${can ? `<button class="fb fb-gold fb-sm" id="agcSave" onclick="agcEnregistrer()">💾 Enregistrer les règles des cartes</button>` : '<div style="font-size:11.5px;color:var(--muted)">Seul le fondateur peut modifier ces règles.</div>'}
+  </div>`;
+}
+/** L'option 2 n'est possible qu'avec l'option 1. */
+function agcMaj(){
+  const s = document.getElementById('agcSans'), m = document.getElementById('agcMention');
+  if (!s || !m || !isFondateur()) return;
+  m.disabled = !s.checked;
+  if (!s.checked) m.checked = false;
+}
+function agcEnregistrer(){
+  if (!isFondateur()){ toast('⛔ Réservé au fondateur.'); return; }
+  const sans = !!(document.getElementById('agcSans')||{}).checked;
+  const men = sans && !!(document.getElementById('agcMention')||{}).checked;
+  const avant = agcRegles();
+  if (avant.sansArrieres === sans && avant.mentionArrieres === men){ toast('Aucun changement.'); return; }
+  DB.carteRules = { sansArrieres: sans, mentionArrieres: men, updated_at: Date.now(), updated_by: agyQui() };
+  saveDB();
+  try { logAction('Règles des cartes de paiement', 'Sans arriérés : ' + (sans ? 'activé' : 'désactivé') + ' · Arriérés mentionnés : ' + (men ? 'activé' : 'désactivé')
+    + ' (avant : sans arriérés ' + (avant.sansArrieres ? 'oui' : 'non') + ', mentionnés ' + (avant.mentionArrieres ? 'oui' : 'non') + ')'); } catch(e){}
+  toast('💳 Règles des cartes de paiement enregistrées.');
+  renderSettings();
+}
+/** Rappel du mode en cours, en haut de la page Cartes de paiement. */
+function agcBandeauHtml(){
+  const R = agcRegles(); if (!R.sansArrieres) return '';
+  return `<div id="agcBandeau" style="font-size:12px;margin:0 0 10px;padding:7px 10px;border-radius:9px;border:1px solid var(--gold);background:rgba(212,160,60,.08)">🆕 Cartes ${esc(String(CARTE.year))} générées <b>sans les arriérés</b>${R.mentionArrieres ? ' — arriérés antérieurs <b>mentionnés</b> sur chaque carte' : ''}. <span style="color:var(--muted)">(réglage du fondateur)</span></div>`;
+}
+(function(){
+  if (window._agcHooked) return; window._agcHooked = true;
+  /* Réglages : carte placée sous la mensualité uniforme */
+  const _rs = renderSettings;
+  renderSettings = function(){
+    const r = _rs.apply(this, arguments);
+    try {
+      const pc = document.getElementById('pageContent');
+      if (pc && !document.getElementById('agcCard')){
+        const w = document.getElementById('agwCard') || document.getElementById('agzReglesCard');
+        if (w) w.insertAdjacentHTML('afterend', agcCardHtml());
+        else { const h = pc.querySelector('.page-head'); if (h) h.insertAdjacentHTML('afterend', agcCardHtml()); }
+      }
+    } catch(e){ console.warn('AGM-C réglages', e); }
+    return r;
+  };
+  /* Page Cartes de paiement : rappel du mode en cours */
+  const _rcp = renderCartesPaiement;
+  renderCartesPaiement = function(){
+    const r = _rcp.apply(this, arguments);
+    try {
+      const h = agcBandeauHtml(), sb = document.querySelector('#pageContent .search-bar');
+      if (h && sb && !document.getElementById('agcBandeau')) sb.insertAdjacentHTML('beforebegin', h);
+    } catch(e){}
+    return r;
+  };
+  /* Fiche du tuteur : seulement l'année de la carte quand « sans arriérés » est activé */
+  if (typeof agxPrintTutorFiche === 'function'){
+    const _ptf = agxPrintTutorFiche;
+    agxPrintTutorFiche = function(){
+      const Y = (typeof CARTE === 'object' && CARTE.year) || new Date().getFullYear();
+      window._agcFicheY = agcRegles().sansArrieres ? Y : null;
+      try { return _ptf.apply(this, arguments); } finally { window._agcFicheY = null; }
+    };
+  }
+})();
+</script>
+<!-- =====================================================================
+     ███  MODULE S — FICHE DE SUIVI ANNUEL DES PAIEMENTS (20/12/2026)
+     ---------------------------------------------------------------------
+     Page « Cartes de paiement » → « 📋 Fiche de suivi annuelle ».
+     Feuille A4 paysage pour le comptable : tous les élèves de la liste
+     (mêmes filtres que la page : année, catégorie, recherche, graciés),
+     de janvier à décembre. Pour chaque élève, deux lignes :
+       • « Montant » : le comptable y écrit le montant reçu du mois ;
+       • « Visa »    : il signe en face, comme preuve.
+     L'externat et l'internat sont imprimés sur des pages séparées.
+     Les mois avant l'inscription (ou d'inactivité) sont grisés.
+     Si « Pré-remplir les mois déjà payés » est coché sur la page, les
+     montants déjà enregistrés sont imprimés ; les visas restent à signer.
+     Rien n'est écrit dans la base : c'est uniquement une impression.
+     ===================================================================== -->
+<script>
+const AGS_PAR_PAGE = 10;   // élèves par page A4 paysage (2 lignes chacun)
+function agsMoisCourts(){ return ['Janv.','Févr.','Mars','Avril','Mai','Juin','Juil.','Août','Sept.','Oct.','Nov.','Déc.']; }
+/** Mensualité de l'année : un montant, ou « 40 000 → 50 000 » si elle change dans l'année. */
+function agsMensualite(s, Y){
+  if (paymentStatusOf(s) !== 'payant') return 'Gracié';
+  const f = Array.from({length:12}, (_,i) => agwFee(s, ymOf(Y, i+1)));
+  const d = f.filter((v,i) => i === 0 || v !== f[i-1]);
+  return d.map(v => fmtNum(v)).join(' → ');
+}
+function agsPrintFiche(){
+  ensureExt();
+  const Y = CARTE.year;
+  const tous = cartesStudents();
+  if (!tous.length){ toast('Aucun élève dans la liste.'); return; }
+  const groupes = CARTE.cat === 'all'
+    ? [{ nom:'Externat', L: tous.filter(s=>s.category!=='internat') }, { nom:'Internat', L: tous.filter(s=>s.category==='internat') }].filter(g=>g.L.length)
+    : [{ nom: CARTE.cat === 'internat' ? 'Internat' : 'Externat', L: tous }];
+  const P = nThemeColor(), A = nAccentColor(), logo = DB.centerLogo || AGM_LOGO;
+  const MC = agsMoisCourts();
+  const pages = [];
+  groupes.forEach(g=>{
+    for (let i = 0; i < g.L.length; i += AGS_PAR_PAGE) pages.push({ g, debut: i, L: g.L.slice(i, i + AGS_PAR_PAGE) });
+  });
+  const pageHtml = (pg, idx) => {
+    const nPg = pages.filter(x=>x.g === pg.g).length, iPg = pages.filter(x=>x.g === pg.g).indexOf(pg) + 1;
+    const lignes = pg.L.map((s, j) => {
+      const pm = nPaidByMonth(s.id);
+      const cells = Array.from({length:12}, (_,m) => {
+        const ym = ymOf(Y, m+1), st = carteMonthState(s, ym, pm);
+        const gris = st.st === 'avant' || st.st === 'inactif' || paymentStatusOf(s) !== 'payant';
+        const mt = (CARTE.prefill && st.paid > 0) ? fmtNum(Math.round(st.paid)) : '';
+        return { gris, mt, lib: st.st === 'inactif' ? 'inactif' : (st.st === 'avant' ? '—' : '') };
+      });
+      return `<tr class="mt">
+          <td class="n" rowspan="2">${pg.debut + j + 1}</td>
+          <td class="el" rowspan="2"><b>${esc(s.first_name + ' ' + s.last_name)}</b><span>${esc(s.matricule||'')}${s.guardian_phone ? ' · ' + esc(s.guardian_phone) : ''}</span></td>
+          <td class="fe" rowspan="2">${esc(agsMensualite(s, Y))}</td>
+          <td class="ty">Montant</td>
+          ${cells.map(c => `<td class="c${c.gris?' g':''}">${c.gris ? `<i>${esc(c.lib)}</i>` : esc(c.mt)}</td>`).join('')}
+        </tr>
+        <tr class="vs">
+          <td class="ty">Visa</td>
+          ${cells.map(c => `<td class="c${c.gris?' g':''}"></td>`).join('')}
+        </tr>`;
+    }).join('');
+    return `<div class="page">
+      <div class="hd"><img src="${logo}" onerror="this.style.display='none'">
+        <div><div class="nm">${esc(DB.centerName||'AGM')}</div><div class="ad">${esc(DB.centerAddress||'')}${DB.centerPhone?' · '+esc(DB.centerPhone):''}</div></div>
+        <div class="tt"><div>FICHE DE SUIVI DES PAIEMENTS</div><span>${esc(pg.g.nom)} · page ${iPg}/${nPg}</span></div>
+        <div class="yr">${Y}</div></div>
+      <div class="ins">Pour chaque mois, le comptable écrit le <b>montant reçu</b> sur la ligne « Montant » et <b>signe</b> en face sur la ligne « Visa ». Cases grisées : mois non dû.</div>
+      <table>
+        <thead><tr><th class="n">N°</th><th class="el">Élève</th><th class="fe">Mensualité</th><th class="ty"></th>${MC.map(m=>`<th class="c">${m}</th>`).join('')}</tr></thead>
+        <tbody>${lignes}
+          <tr class="tot"><td colspan="4">Total de la page</td>${MC.map(()=>'<td class="c"></td>').join('')}</tr>
+        </tbody>
+      </table>
+      <div class="sg"><div>Le comptable (nom et signature)</div><div>Vu par le fondateur</div></div>
+      <div class="ft">Édité le ${esc(nDateFr(new Date()))} — ${esc(DB.centerName||'AGM')} · page ${idx + 1}/${pages.length}</div>
+    </div>`;
+  };
+  const w = window.open('', '_blank', 'width=1200,height=850');
+  if (!w){ toast('Autorisez les fenêtres pop-up pour imprimer.'); return; }
+  w.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Fiche de suivi des paiements ${Y}</title>
+  <style>
+    @page{ size:A4 landscape; margin:7mm; }
+    *{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
+    body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#111;background:#fff}
+    .page{width:283mm;height:195mm;margin:0 auto;display:flex;flex-direction:column;overflow:hidden;page-break-after:always;break-after:page}
+    .page:last-child{page-break-after:auto;break-after:auto}
+    .hd{display:flex;align-items:center;gap:3mm;border-bottom:2px solid ${P};padding-bottom:1.6mm}
+    .hd img{width:12mm;height:12mm;object-fit:contain}
+    .hd .nm{font-weight:800;font-size:11pt;color:${P}}
+    .hd .ad{font-size:7pt;color:#555}
+    .hd .tt{flex:1;text-align:center;font-weight:800;font-size:12pt;letter-spacing:.08em}
+    .hd .tt span{display:block;font-size:8pt;font-weight:700;letter-spacing:0;color:#555;margin-top:.5mm}
+    .hd .yr{font-size:17pt;font-weight:800;color:${A}}
+    .ins{font-size:7.4pt;color:#333;margin:1.6mm 0 1.6mm}
+    table{width:100%;border-collapse:collapse;table-layout:fixed}
+    th{background:${P};color:#fff;font-size:7pt;text-transform:uppercase;padding:1.3mm .6mm;border:1px solid ${P};text-align:center}
+    td{border:1px solid #8a9a90;font-size:7.6pt;padding:0 .8mm;vertical-align:middle}
+    .n{width:7mm;text-align:center;font-weight:700}
+    .el{width:44mm}
+    td.el{text-align:left;line-height:1.15}
+    td.el b{display:block;font-size:8pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    td.el span{display:block;font-size:6.4pt;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .fe{width:19mm;text-align:center;font-size:7pt;font-weight:700}
+    .ty{width:14.5mm;text-align:center;font-size:6.2pt;color:#555;text-transform:uppercase;padding:0 .4mm}
+    tr.mt td{height:6.4mm}
+    tr.vs td{height:7.8mm;border-bottom:1.6px solid #445}
+    tr.mt td.c{border-bottom:1px dotted #9aa}
+    tr.vs td.ty{background:#f3f6f4}
+    td.c{text-align:center;font-weight:700}
+    td.g{background:#e5e7eb}
+    td.g i{font-size:6.2pt;color:#777;font-weight:400}
+    tr.tot td{height:7mm;background:#fff8e6;font-weight:800;font-size:7.4pt;text-align:right;padding-right:2mm}
+    tr.tot td.c{text-align:center}
+    .sg{display:flex;justify-content:space-between;margin-top:auto;padding-top:2mm;font-size:7.6pt}
+    .sg div{width:70mm;border-top:1px solid #333;text-align:center;padding-top:1mm;margin-top:6mm}
+    .ft{font-size:6.4pt;color:#888;text-align:center;margin-top:1.2mm}
+    .noprint{text-align:center;padding:10px}
+    .noprint button{padding:9px 16px;border:0;border-radius:7px;font-weight:700;background:${P};color:#fff;cursor:pointer}
+    @media print{.noprint{display:none!important}}
+  </style></head><body>
+  <div class="noprint"><button onclick="window.print()">🖨️ Imprimer — A4 paysage (${pages.length} page${pages.length>1?'s':''})</button>
+    <div style="font-size:12px;color:#555;margin-top:6px">${tous.length} élève(s) · ${groupes.map(g=>g.nom + ' : ' + g.L.length).join(' · ')}${CARTE.prefill ? ' · montants déjà enregistrés pré-remplis' : ''}</div></div>
+  ${pages.map(pageHtml).join('')}
+  </body></html>`);
+  w.document.close();
+}
+(function(){
+  if (window._agsHooked) return; window._agsHooked = true;
+  const _rcp = renderCartesPaiement;
+  renderCartesPaiement = function(){
+    const r = _rcp.apply(this, arguments);
+    try {
+      const b = document.querySelector('#pageContent button[onclick="printCartesSelection()"]');
+      if (b && !document.getElementById('agsBtn')) b.insertAdjacentHTML('afterend', `<button class="fb fb-ghost" id="agsBtn" onclick="agsPrintFiche()">📋 Fiche de suivi annuelle</button>`);
+    } catch(e){ console.warn('AGM-S', e); }
+    return r;
   };
 })();
 </script>
