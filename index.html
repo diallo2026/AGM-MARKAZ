@@ -1548,7 +1548,7 @@ function pageHead(title, sub, actionsHtml){
    après un déploiement, c'est que l'ancienne version est encore en
    cache sur l'appareil.
    ===================================================================== */
-const AGM_VERSION = '2026.12.20-1';
+const AGM_VERSION = '2026.12.20-2';
 
 /** Supprime tout le cache local de l'appli et recharge la dernière version. */
 async function forcerMiseAJour(){
@@ -5310,7 +5310,7 @@ function printDepotsAchats(studentId){
     const mnt = x.type==='depot' ? Number(x.amount||0) : Number(x.amount||0)*Number(x.quantity||1);
     cum += (x.type==='depot' ? mnt : -mnt);
     return [x.date, esc((s.first_name||'')+' '+(s.last_name||'')), esc(s.matricule||'—'),
-      x.type==='depot'?'Dépôt':'Achat', esc(x.label||x.designation||'—'),
+      x.type==='depot'?'Dépôt':'Achat', esc(x.item||x.label||x.designation||'—'),
       x.type==='achat'?fmtNum(x.quantity||1):'—',
       `<span class="r">${x.type==='depot'?fmtGNF(mnt):'—'}</span>`,
       `<span class="r">${x.type==='achat'?fmtGNF(mnt):'—'}</span>`,
@@ -17844,6 +17844,357 @@ function agwEnregistrer(){
       }
     } catch(e){ console.warn('AGM-W réglages', e); }
     return r;
+  };
+})();
+</script>
+<!-- =====================================================================
+     ███  MODULE V — BILANS PAR ÉLÈVE OU PAR TUTEUR (20/12/2026)
+     ---------------------------------------------------------------------
+     1. DETTES DE SCOLARITÉ (Paiements → « 📋 Dettes de scolarité »)
+        Choix « 👤 Par élève » (fonctionnement d'avant, par défaut) ou
+        « 👪 Par tuteur » : la liste regroupe les enfants de chaque
+        tuteur ; « Bilan général des tuteurs » imprime un tableau d'une
+        ligne par tuteur ; « Bilans par tuteur » imprime en une seule fois
+        une page par tuteur (tous ses enfants, mois dus, achats à crédit,
+        total en chiffres et en lettres).
+     2. SITUATION GÉNÉRALE DES DÉPÔTS & ACHATS (Achats élèves → « 📊 »)
+        Choix « 📋 Liste » (document d'avant), « 👤 Par élève » ou
+        « 👪 Par tuteur » : récapitulatif général, ou une page par
+        élève / par tuteur, toutes imprimées en même temps.
+     Regroupement des tuteurs : le même que les cartes et le paiement par
+     tuteur (numéro du tuteur, sinon son nom). Rien n'est écrit dans la
+     base : ce ne sont que des affichages et des impressions.
+     ===================================================================== -->
+<script>
+let AGV_DETTE_MODE = 'eleve';   // 'eleve' | 'tuteur'
+let AGV_DA_MODE = 'liste';      // 'liste' | 'eleve' | 'tuteur'
+
+/* ---------------------------------------------------------------------
+   0) OUTILS COMMUNS
+   ------------------------------------------------------------------- */
+/** élève → { key, name, phone } de son tuteur (même regroupement que les cartes par tuteur). */
+function agvTutorIndex(){
+  const idx = {};
+  try { agxTutorGroups().forEach(g=>g.kids.forEach(s=>{ idx[s.id] = { key:g.key, name:g.name||'', phone:g.phone||'' }; })); } catch(e){}
+  return idx;
+}
+/** Regroupe des éléments par tuteur : [{ key, name, phone, items:[] }]. */
+function agvGroupBy(items, sOf){
+  const idx = agvTutorIndex(), map = {}, order = [];
+  items.forEach(it=>{
+    const s = sOf(it) || {};
+    let t = idx[s.id];
+    if (!t){
+      let k = ''; try { k = agxTutorKeyOf(s); } catch(e){}
+      t = { key: k || ('s:' + (s.id||'?')), name: String(s.guardian_name||'').trim(), phone: String(s.guardian_phone||'').trim() };
+    }
+    if (!map[t.key]){ map[t.key] = { key:t.key, name:t.name, phone:t.phone, items:[] }; order.push(t.key); }
+    const g = map[t.key];
+    if (!g.name && t.name) g.name = t.name;
+    if (!g.phone && t.phone) g.phone = t.phone;
+    g.items.push(it);
+  });
+  return order.map(k=>map[k]);
+}
+function agvTutNom(g){ return (g && g.name) ? g.name : 'Tuteur non renseigné'; }
+function agvCat(s){ return s && s.category === 'internat' ? 'Int.' : 'Ext.'; }
+function agvSeg(cur, opts, fn){
+  return `<div style="display:flex;gap:6px;margin:0 0 10px">${opts.map(o=>`<button type="button" class="fb fb-sm ${cur===o.v?'fb-gold':'fb-ghost'}" style="flex:1" onclick="${fn}('${o.v}')">${o.l}</button>`).join('')}</div>`;
+}
+
+/* ---------------------------------------------------------------------
+   1) DETTES DE SCOLARITÉ — PAR TUTEUR
+   ------------------------------------------------------------------- */
+function agvDetteGroups(rows){
+  return agvGroupBy(rows, r=>r.s).map(g=>{
+    const rs = g.items.slice().sort((a,b)=>b.globalDue-a.globalDue || agxSName(a.s).localeCompare(agxSName(b.s)));
+    g.rows = rs;
+    g.sco = rs.reduce((a,r)=>a+r.totalDue,0);
+    g.ach = rs.reduce((a,r)=>a+r.achDebt,0);
+    g.tot = rs.reduce((a,r)=>a+r.globalDue,0);
+    g.mois = rs.reduce((a,r)=>a+r.unpaid.length,0);
+    g.endettes = rs.filter(r=>r.globalDue>0).length;
+    return g;
+  }).sort((a,b)=>b.tot-a.tot || agxNorm(agvTutNom(a)).localeCompare(agxNorm(agvTutNom(b))));
+}
+function agvDetteModeHtml(){
+  return `<div id="agvDetteMode">${agvSeg(AGV_DETTE_MODE, [{v:'eleve',l:'👤 Par élève'},{v:'tuteur',l:'👪 Par tuteur'}], 'agvSetDetteMode')}</div>`;
+}
+function agvSetDetteMode(m){
+  AGV_DETTE_MODE = m === 'tuteur' ? 'tuteur' : 'eleve';
+  agvDetteModeUi();
+  renderDettesList();
+}
+function agvDetteModeUi(){
+  const box = document.getElementById('agvDetteMode');
+  if (box) box.outerHTML = agvDetteModeHtml();
+  const t = AGV_DETTE_MODE === 'tuteur';
+  const bg = document.querySelector('#modalBody button[onclick="printBilanGeneral()"]');
+  const bi = document.querySelector('#modalBody button[onclick="printBilansIndividuels()"]');
+  if (bg) bg.textContent = t ? '🖨️ Bilan général des tuteurs' : '🖨️ Bilan général';
+  if (bi) bi.textContent = t ? '🖨️ Bilans par tuteur (tous)' : '🖨️ Bilans individuels';
+}
+function agvRenderDettesTuteurs(){
+  const list = detteFiltered(), groups = agvDetteGroups(list);
+  const wrap = document.getElementById('dettesList'); if (!wrap) return;
+  const tot = list.reduce((a,r)=>a+r.globalDue,0);
+  const totS = list.reduce((a,r)=>a+r.totalDue,0), totA = list.reduce((a,r)=>a+r.achDebt,0);
+  const sum = document.getElementById('detteSummary');
+  if (sum) sum.innerHTML = `<b>${groups.length}</b> tuteur(s) · <b>${list.length}</b> élève(s)${DETTE_SEARCH.trim()?' trouvé(s)':''} — scolarité : <b>${fmtGNF(totS)}</b> · achats à crédit : <b>${fmtGNF(totA)}</b><br>Total global dû : <b style="color:#b91c1c">${fmtGNF(tot)}</b>`;
+  wrap.innerHTML = groups.length ? groups.map(g=>`<div style="border:1px solid var(--line);border-left:4px solid ${g.tot>0?'#dc2626':'#16a34a'};border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--panel)">
+      <div style="display:flex;justify-content:space-between;gap:8px">
+        <div style="min-width:0"><b>👪 ${esc(agvTutNom(g))}</b>
+          <div style="font-size:11.5px;color:var(--muted)">${g.phone?esc(g.phone)+' · ':''}${g.rows.length} enfant(s)</div></div>
+        <div style="text-align:right;white-space:nowrap"><div style="font-weight:800;color:${g.tot>0?'#b91c1c':'#15803d'}">${fmtGNF(g.tot)}</div>
+          <div style="font-size:11px;color:var(--muted)">${g.tot>0?'total dû':'à jour'}</div></div>
+      </div>
+      <div style="margin-top:7px;border-top:1px dashed var(--line);padding-top:6px;display:flex;flex-direction:column;gap:5px">
+        ${g.rows.map(r=>`<div onclick="openStudentLedger('${r.s.id}')" style="cursor:pointer;display:flex;justify-content:space-between;gap:8px;font-size:12px">
+          <span style="min-width:0">🎓 <b>${esc(agxSName(r.s))}</b> <span style="color:var(--muted)">${esc(r.s.matricule||'')} · ${agvCat(r.s)}${r.unpaid.length?' · '+r.unpaid.length+' mois':''}${r.achDebt>0?' · achats '+fmtGNF(r.achDebt):''}</span></span>
+          <b style="white-space:nowrap;color:${r.globalDue>0?'#b91c1c':'#15803d'}">${r.globalDue>0?fmtGNF(r.globalDue):'À jour'}</b></div>`).join('')}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+        <button class="fb fb-gold fb-sm" onclick="agvPrintBilansTuteurs(${esc(JSON.stringify([g.key]))})">🖨️ Bilan du tuteur</button>
+      </div>
+    </div>`).join('')
+    : `<div class="empty-state" style="padding:26px"><div class="em">${DETTE_SEARCH.trim()?'🔎':'✅'}</div>${DETTE_SEARCH.trim()?'Aucun élève ne correspond à « '+esc(DETTE_SEARCH)+' ».':'Aucune dette : tous les élèves payants sont à jour.'}</div>`;
+}
+/** Page A4 du bilan des dettes d'un tuteur (tous ses enfants de la liste). */
+function agvBilanTuteurPage(g){
+  const today = nDateFr(new Date());
+  const kids = g.rows;
+  const achLignes = [];
+  kids.forEach(r=>(r.achLines||[]).forEach(l=>achLignes.push([esc(agxSName(r.s)), esc(l.date||''), esc(l.item), l.qty, fmtGNF(l.pu), `<b style="color:#b91c1c">${fmtGNF(l.due)}</b>`])));
+  const body = `
+    ${a4Table(['Tuteur','Téléphone','Enfant(s) concerné(s)'], [[`<b>${esc(agvTutNom(g))}</b>`, esc(g.phone||'—'), String(kids.length)]])}
+    <div class="sec">Dettes de chaque enfant</div>
+    ${a4Table(['N°','Élève','Matricule','Cat.','Mois dus','Scolarité','Achats à crédit','Total'],
+      kids.map((r,i)=>[i+1, `<b>${esc(agxSName(r.s))}</b>`, esc(r.s.matricule||'—'), agvCat(r.s),
+        r.unpaid.length ? esc(r.unpaid.length + ' : ' + r.unpaid.map(m=>m.label).join(', ')) : '—',
+        r.totalDue>0 ? fmtGNF(r.totalDue) : '—', r.achDebt>0 ? fmtGNF(r.achDebt) : '—',
+        r.globalDue>0 ? `<b style="color:#b91c1c">${fmtGNF(r.globalDue)}</b>` : '<b style="color:#15803d">À jour</b>']),
+      ['','<b>TOTAL</b>','','',`<b>${g.mois} mois</b>`,`<b>${fmtGNF(g.sco)}</b>`,`<b>${fmtGNF(g.ach)}</b>`,`<b style="color:#b91c1c">${fmtGNF(g.tot)}</b>`])}
+    ${achLignes.length ? `<div class="sec">Achats à crédit — non couverts par les dépôts du tuteur</div>
+      ${a4Table(['Élève','Date','Désignation','Qté','P.U.','Reste dû'], achLignes, ['','','<b>TOTAL</b>','','',`<b style="color:#b91c1c">${fmtGNF(g.ach)}</b>`])}` : ''}
+    <div class="amount-box">${g.tot>0
+      ? `Arrêté le présent bilan à la somme de : <b class="big">${fmtGNF(g.tot)}</b><br>
+         <i>(${esc(nombreEnLettres(Math.round(g.tot)))} francs guinéens)</i> dus par le tuteur pour <b>${g.endettes}</b> enfant(s)${g.ach>0 && g.sco>0?` — dont <b>${fmtGNF(g.sco)}</b> de scolarité et <b>${fmtGNF(g.ach)}</b> d'achats à crédit`:''}.`
+      : `<b style="color:#15803d">Le tuteur est à jour pour tous ses enfants à la date du ${today}.</b>`}</div>`;
+  return { title:'Bilan des dettes du tuteur', subtitle: agvTutNom(g) + ' — arrêté au ' + today, body, sgLeft:'Le comptable', sgRight:'Le fondateur' };
+}
+/** Texte WhatsApp du bilan d'un tuteur (tous ses enfants endettés). */
+function agvTutorShare(g){
+  try {
+    const lines = g.rows.filter(r=>r.globalDue>0).map(r=>({ s:r.s, arrears:r.unpaid, arrearsAmount:r.totalDue, target:nTodayYM(), dueT:0, achDebt:r.achDebt, achCount:(r.achLines||[]).length }));
+    if (!lines.length) return '';
+    return waReminderText({ phone:g.phone||'', parent:g.name||'', lines }, lines.reduce((a,l)=>a+l.arrearsAmount,0), true);
+  } catch(e){ return ''; }
+}
+/** keys : tuteurs choisis ; sans keys : tous les tuteurs endettés de la liste, en une seule impression. */
+function agvPrintBilansTuteurs(keys){
+  let groups = agvDetteGroups(detteFiltered());
+  groups = Array.isArray(keys) ? groups.filter(g=>keys.indexOf(g.key) >= 0) : groups.filter(g=>g.tot > 0);
+  if (!groups.length){ toast('Aucun tuteur endetté dans la liste.'); return; }
+  const one = groups.length === 1 ? groups[0] : null;
+  nPrintPages(one ? 'Bilan des dettes — ' + agvTutNom(one) : 'Bilans des dettes par tuteur (' + groups.length + ')',
+    groups.map(agvBilanTuteurPage), one ? { shareText: agvTutorShare(one), phone: one.phone } : {});
+}
+function agvPrintBilanGeneralTuteurs(){
+  const list = detteFiltered().filter(r=>r.globalDue>0);
+  if (!list.length){ toast('Aucun élève endetté dans la liste.'); return; }
+  const groups = agvDetteGroups(list);
+  const totS = list.reduce((a,r)=>a+r.totalDue,0), totA = list.reduce((a,r)=>a+r.achDebt,0), tot = totS + totA;
+  const mois = list.reduce((a,r)=>a+r.unpaid.length,0);
+  const body = `
+    ${a4Kpis([{l:'Tuteurs endettés',v:groups.length},{l:'Élèves endettés',v:list.length},
+              {l:'Mois impayés cumulés',v:mois},{l:'Dettes de scolarité',v:fmtGNF(totS)}])}
+    ${a4Kpis([{l:'Achats à crédit',v:fmtGNF(totA)},{l:'Total global des dettes',v:`<span style="color:#b91c1c">${fmtGNF(tot)}</span>`},
+              {l:'Dette moyenne par tuteur',v:fmtGNF(tot/groups.length)},{l:'Dette moyenne par élève',v:fmtGNF(tot/list.length)}])}
+    <div class="sec">Liste des tuteurs endettés (du plus grand montant au plus petit)</div>
+    ${a4Table(['N°','Tuteur','Téléphone','Enfants (montant dû)','Mois dus','Scolarité','Achats','Total'],
+      groups.map((g,i)=>[i+1, `<b>${esc(agvTutNom(g))}</b>`, esc(g.phone||'—'),
+        g.rows.map(r=>esc(agxSName(r.s)) + ' <span style="color:#666">(' + fmtGNF(r.globalDue) + ')</span>').join('<br>'),
+        String(g.mois), fmtGNF(g.sco), g.ach>0?fmtGNF(g.ach):'—', `<b style="color:#b91c1c">${fmtGNF(g.tot)}</b>`]),
+      ['','<b>TOTAL</b>','',`<b>${list.length} élève(s)</b>`,`<b>${mois}</b>`,`<b>${fmtGNF(totS)}</b>`,`<b>${fmtGNF(totA)}</b>`,`<b>${fmtGNF(tot)}</b>`])}
+    <div class="amount-box">Arrêté le présent bilan général à la somme de <b class="big">${fmtGNF(tot)}</b>
+      <i>(${esc(nombreEnLettres(Math.round(tot)))} francs guinéens)</i> dus par <b>${groups.length}</b> tuteur(s) pour <b>${list.length}</b> élève(s)${totA>0 && totS>0?` — dont <b>${fmtGNF(totS)}</b> de scolarité et <b>${fmtGNF(totA)}</b> d'achats à crédit`:''}.</div>`;
+  nPrintPages('Bilan général des dettes par tuteur', [{ title:'Bilan général des dettes — par tuteur',
+    subtitle: 'Arrêté au ' + nDateFr(new Date()) + (DETTE_SEARCH.trim() ? ' — filtre : « ' + DETTE_SEARCH.trim() + ' »' : ''),
+    body, sgLeft:'Le comptable', sgRight:'Le fondateur' }]);
+}
+
+/* ---------------------------------------------------------------------
+   2) SITUATION GÉNÉRALE DES DÉPÔTS & ACHATS — PAR ÉLÈVE / PAR TUTEUR
+   ------------------------------------------------------------------- */
+function agvDaMnt(x){ return x.type==='depot' ? Number(x.amount||0) : Number(x.amount||0)*Number(x.quantity||1); }
+function agvDaLib(x){ return x.item || x.label || x.designation || '—'; }
+function agvDaOps(){
+  return (DB.purchases||[]).filter(x=>x && inPeriod(x.date)).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+}
+/** Opérations de la période regroupées par élève : [{ s, ops, dep, ach, solde, actuel }]. */
+function agvDaParEleve(){
+  const map = {}, order = [];
+  agvDaOps().forEach(x=>{
+    const id = x.student_id;
+    if (!map[id]){
+      const s = (DB.students||[]).find(k=>k.id===id) || { id, first_name:'(élève', last_name:'archivé)', matricule:'' };
+      map[id] = { s, ops:[] }; order.push(id);
+    }
+    map[id].ops.push(x);
+  });
+  return order.map(id=>{
+    const e = map[id];
+    e.dep = e.ops.filter(x=>x.type==='depot').reduce((a,x)=>a+agvDaMnt(x),0);
+    e.ach = e.ops.filter(x=>x.type==='achat').reduce((a,x)=>a+agvDaMnt(x),0);
+    e.solde = e.dep - e.ach;
+    e.actuel = studentFundBalance(id);
+    return e;
+  }).sort((a,b)=>agxNorm(agxSName(a.s)).localeCompare(agxNorm(agxSName(b.s))));
+}
+function agvDaParTuteur(){
+  return agvGroupBy(agvDaParEleve(), e=>e.s).map(g=>{
+    g.kids = g.items;
+    g.dep = g.kids.reduce((a,e)=>a+e.dep,0); g.ach = g.kids.reduce((a,e)=>a+e.ach,0);
+    g.solde = g.dep - g.ach; g.actuel = g.kids.reduce((a,e)=>a+e.actuel,0);
+    g.ops = [].concat.apply([], g.kids.map(e=>e.ops.map(x=>({ x, s:e.s })))).sort((a,b)=>String(a.x.date).localeCompare(String(b.x.date)));
+    return g;
+  }).sort((a,b)=>agxNorm(agvTutNom(a)).localeCompare(agxNorm(agvTutNom(b))));
+}
+function agvSolde(v){ return `<b style="color:${v<0?'#b91c1c':'#15803d'}">${fmtGNF(v)}</b>`; }
+function agvDaOpsTable(ops, withEleve){
+  let cum = 0;
+  const rows = ops.map(o=>{
+    const x = o.x || o, s = o.s;
+    const m = agvDaMnt(x); cum += (x.type==='depot' ? m : -m);
+    const r = [nDateFr(x.date)];
+    if (withEleve) r.push(esc(agxSName(s)));
+    r.push(x.type==='depot'?'Dépôt':'Achat', esc(agvDaLib(x)), x.type==='achat'?fmtNum(x.quantity||1):'—',
+      x.type==='depot'?fmtGNF(m):'—', x.type==='achat'?fmtGNF(m):'—', `<b>${fmtGNF(cum)}</b>`);
+    return r;
+  });
+  const dep = ops.map(o=>o.x||o).filter(x=>x.type==='depot').reduce((a,x)=>a+agvDaMnt(x),0);
+  const ach = ops.map(o=>o.x||o).filter(x=>x.type==='achat').reduce((a,x)=>a+agvDaMnt(x),0);
+  const head = ['Date'].concat(withEleve?['Élève']:[]).concat(['Type','Désignation','Qté','Dépôt','Achat','Solde']);
+  const foot = [''].concat(withEleve?['']:[]).concat(['','','<b>TOTAUX</b>',`<b>${fmtGNF(dep)}</b>`,`<b>${fmtGNF(ach)}</b>`,`<b>${fmtGNF(dep-ach)}</b>`]);
+  return a4Table(head, rows, foot);
+}
+function agvDaPageEleve(e){
+  const s = e.s;
+  return { title:'Situation des dépôts & achats — élève', subtitle: agxSName(s) + ' — ' + periodLabel(),
+    body: `${a4Table(['Élève','Matricule','Catégorie','Tuteur','Téléphone'],
+        [[`<b>${esc(agxSName(s))}</b>`, esc(s.matricule||'—'), s.category==='internat'?'Internat':'Externat', esc(s.guardian_name||'—'), esc(s.guardian_phone||'—')]])}
+      ${a4Kpis([{l:'Dépôts de la période',v:fmtGNF(e.dep)},{l:'Achats de la période',v:fmtGNF(e.ach)},
+                {l:'Solde de la période',v:agvSolde(e.solde)},{l:'Solde actuel du compte',v:agvSolde(e.actuel)}])}
+      <div class="sec">Opérations de la période</div>
+      ${agvDaOpsTable(e.ops, false)}`,
+    sgLeft:'Le tuteur', sgRight:'Pour le markaz' };
+}
+function agvDaPageTuteur(g){
+  return { title:'Situation des dépôts & achats — tuteur', subtitle: agvTutNom(g) + ' — ' + periodLabel(),
+    body: `${a4Table(['Tuteur','Téléphone','Enfant(s)'], [[`<b>${esc(agvTutNom(g))}</b>`, esc(g.phone||'—'), String(g.kids.length)]])}
+      ${a4Kpis([{l:'Dépôts de la période',v:fmtGNF(g.dep)},{l:'Achats de la période',v:fmtGNF(g.ach)},
+                {l:'Solde de la période',v:agvSolde(g.solde)},{l:'Solde actuel (tous les enfants)',v:agvSolde(g.actuel)}])}
+      <div class="sec">Par enfant</div>
+      ${a4Table(['Élève','Matricule','Cat.','Dépôts','Achats','Solde période','Solde actuel'],
+        g.kids.map(e=>[`<b>${esc(agxSName(e.s))}</b>`, esc(e.s.matricule||'—'), agvCat(e.s), fmtGNF(e.dep), fmtGNF(e.ach), agvSolde(e.solde), agvSolde(e.actuel)]),
+        ['<b>TOTAL</b>','','',`<b>${fmtGNF(g.dep)}</b>`,`<b>${fmtGNF(g.ach)}</b>`,agvSolde(g.solde),agvSolde(g.actuel)])}
+      <div class="sec">Opérations de la période</div>
+      ${agvDaOpsTable(g.ops, true)}`,
+    sgLeft:'Le tuteur', sgRight:'Pour le markaz' };
+}
+function agvDaRecapEleves(){
+  const L = agvDaParEleve(); if (!L.length){ toast('Aucune opération sur la période : ' + periodLabel()); return; }
+  const dep = L.reduce((a,e)=>a+e.dep,0), ach = L.reduce((a,e)=>a+e.ach,0), act = L.reduce((a,e)=>a+e.actuel,0);
+  nPrintPages('Situation générale des dépôts & achats — par élève', [{ title:'Situation générale des dépôts & achats — par élève', subtitle: periodLabel(),
+    body: `${a4Kpis([{l:'Élèves',v:L.length},{l:'Total dépôts',v:fmtGNF(dep)},{l:'Total achats',v:fmtGNF(ach)},{l:'Solde de la période',v:agvSolde(dep-ach)}])}
+      ${a4Table(['N°','Élève','Matricule','Cat.','Tuteur','Opér.','Dépôts','Achats','Solde période','Solde actuel'],
+        L.map((e,i)=>[i+1, `<b>${esc(agxSName(e.s))}</b>`, esc(e.s.matricule||'—'), agvCat(e.s), esc(e.s.guardian_name||'—'), e.ops.length,
+          fmtGNF(e.dep), fmtGNF(e.ach), agvSolde(e.solde), agvSolde(e.actuel)]),
+        ['','<b>TOTAUX</b>','','','',L.reduce((a,e)=>a+e.ops.length,0),`<b>${fmtGNF(dep)}</b>`,`<b>${fmtGNF(ach)}</b>`,agvSolde(dep-ach),agvSolde(act)])}`,
+    sgLeft:'Le comptable', sgRight:'Le fondateur' }]);
+}
+function agvDaRecapTuteurs(){
+  const G = agvDaParTuteur(); if (!G.length){ toast('Aucune opération sur la période : ' + periodLabel()); return; }
+  const dep = G.reduce((a,g)=>a+g.dep,0), ach = G.reduce((a,g)=>a+g.ach,0), act = G.reduce((a,g)=>a+g.actuel,0);
+  nPrintPages('Situation générale des dépôts & achats — par tuteur', [{ title:'Situation générale des dépôts & achats — par tuteur', subtitle: periodLabel(),
+    body: `${a4Kpis([{l:'Tuteurs',v:G.length},{l:'Total dépôts',v:fmtGNF(dep)},{l:'Total achats',v:fmtGNF(ach)},{l:'Solde de la période',v:agvSolde(dep-ach)}])}
+      ${a4Table(['N°','Tuteur','Téléphone','Enfants','Dépôts','Achats','Solde période','Solde actuel'],
+        G.map((g,i)=>[i+1, `<b>${esc(agvTutNom(g))}</b>`, esc(g.phone||'—'), g.kids.map(e=>esc(agxSName(e.s))).join('<br>'),
+          fmtGNF(g.dep), fmtGNF(g.ach), agvSolde(g.solde), agvSolde(g.actuel)]),
+        ['','<b>TOTAUX</b>','',`<b>${G.reduce((a,g)=>a+g.kids.length,0)} élève(s)</b>`,`<b>${fmtGNF(dep)}</b>`,`<b>${fmtGNF(ach)}</b>`,agvSolde(dep-ach),agvSolde(act)])}`,
+    sgLeft:'Le comptable', sgRight:'Le fondateur' }]);
+}
+function agvDaPagesEleves(){
+  const L = agvDaParEleve(); if (!L.length){ toast('Aucune opération sur la période : ' + periodLabel()); return; }
+  nPrintPages('Situation dépôts & achats — une page par élève (' + L.length + ')', L.map(agvDaPageEleve));
+}
+function agvDaPagesTuteurs(){
+  const G = agvDaParTuteur(); if (!G.length){ toast('Aucune opération sur la période : ' + periodLabel()); return; }
+  nPrintPages('Situation dépôts & achats — une page par tuteur (' + G.length + ')', G.map(agvDaPageTuteur));
+}
+function agvOpenDaChoix(){
+  ensureExt();
+  openModal(`
+    <h3 style="margin:0 0 4px">📊 Situation générale des dépôts & achats</h3>
+    <p style="color:var(--muted);font-size:12px;margin:0 0 12px">Période : <b>${esc(periodLabel())}</b> — à changer avec le filtre de la page « Achats élèves ».</p>
+    <div id="agvDaMode"></div>
+    <div id="agvDaInfo" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>
+    <div id="agvDaBtns" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
+    <button class="fb fb-ghost" style="width:100%" onclick="closeModal()">Fermer</button>`);
+  agvDaUi();
+}
+function agvSetDaMode(m){ AGV_DA_MODE = (m === 'eleve' || m === 'tuteur') ? m : 'liste'; agvDaUi(); }
+function agvDaUi(){
+  const mode = document.getElementById('agvDaMode'), info = document.getElementById('agvDaInfo'), btns = document.getElementById('agvDaBtns');
+  if (!mode || !info || !btns) return;
+  mode.innerHTML = agvSeg(AGV_DA_MODE, [{v:'liste',l:'📋 Liste'},{v:'eleve',l:'👤 Par élève'},{v:'tuteur',l:'👪 Par tuteur'}], 'agvSetDaMode');
+  const nOps = agvDaOps().length;
+  if (AGV_DA_MODE === 'eleve'){
+    const n = agvDaParEleve().length;
+    info.innerHTML = `<b>${n}</b> élève(s) avec des opérations sur la période. Récapitulatif : une ligne par élève. Pages : la situation détaillée de chaque élève, toutes imprimées en même temps.`;
+    btns.innerHTML = `<button class="fb fb-gold fb-sm" style="flex:1" onclick="agvDaRecapEleves()">🖨️ Récapitulatif par élève</button>
+      <button class="fb fb-ghost fb-sm" style="flex:1" onclick="agvDaPagesEleves()">🖨️ Une page par élève (toutes)</button>`;
+  } else if (AGV_DA_MODE === 'tuteur'){
+    const n = agvDaParTuteur().length;
+    info.innerHTML = `<b>${n}</b> tuteur(s) avec des opérations sur la période. Récapitulatif : une ligne par tuteur. Pages : la situation de chaque tuteur avec tous ses enfants, toutes imprimées en même temps.`;
+    btns.innerHTML = `<button class="fb fb-gold fb-sm" style="flex:1" onclick="agvDaRecapTuteurs()">🖨️ Récapitulatif par tuteur</button>
+      <button class="fb fb-ghost fb-sm" style="flex:1" onclick="agvDaPagesTuteurs()">🖨️ Une page par tuteur (toutes)</button>`;
+  } else {
+    info.innerHTML = `<b>${nOps}</b> opération(s) sur la période, dans l’ordre des dates (document habituel).`;
+    btns.innerHTML = `<button class="fb fb-gold fb-sm" style="flex:1" onclick="agvDaListe()">🖨️ Imprimer la liste</button>`;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   3) BRANCHEMENTS (le fonctionnement d'avant reste celui par défaut)
+   ------------------------------------------------------------------- */
+let _agvPdaOrig = null;
+function agvDaListe(){ if (_agvPdaOrig) return _agvPdaOrig(null); }
+(function(){
+  if (window._agvHooked) return; window._agvHooked = true;
+  const _odm = openDettesModal;
+  openDettesModal = function(){
+    const r = _odm.apply(this, arguments);
+    try {
+      const bg = document.querySelector('#modalBody button[onclick="printBilanGeneral()"]');
+      if (bg && bg.parentNode && !document.getElementById('agvDetteMode')) bg.parentNode.insertAdjacentHTML('beforebegin', agvDetteModeHtml());
+      agvDetteModeUi();
+    } catch(e){ console.warn('AGM-V dettes', e); }
+    return r;
+  };
+  const _rdl = renderDettesList;
+  renderDettesList = function(){
+    if (AGV_DETTE_MODE !== 'tuteur') return _rdl.apply(this, arguments);
+    try { return agvRenderDettesTuteurs(); } catch(e){ console.warn('AGM-V liste', e); return _rdl.apply(this, arguments); }
+  };
+  const _pbg = printBilanGeneral;
+  printBilanGeneral = function(){ return AGV_DETTE_MODE === 'tuteur' ? agvPrintBilanGeneralTuteurs() : _pbg.apply(this, arguments); };
+  const _pbi = printBilansIndividuels;
+  printBilansIndividuels = function(){ return AGV_DETTE_MODE === 'tuteur' ? agvPrintBilansTuteurs() : _pbi.apply(this, arguments); };
+  _agvPdaOrig = printDepotsAchats;
+  printDepotsAchats = function(studentId){
+    if (studentId) return _agvPdaOrig.apply(this, arguments);   // situation d'un élève : inchangée
+    return agvOpenDaChoix();
   };
 })();
 </script>
